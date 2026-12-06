@@ -5,6 +5,8 @@ import android.graphics.Point
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.viewinterop.AndroidView
@@ -40,8 +42,11 @@ fun RouteMap(
     onHistoryPointSelected: ((TrackPointEntity) -> Unit)? = null,
     historySegmentStart: TrackPointEntity? = null,
     onHistoryMarkerSelected: ((MarkerEntity) -> Unit)? = null,
+    onLiveMarkerSelected: ((MarkerEntity) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val density = LocalContext.current.resources.displayMetrics.density
+    val roadIcons = remember(density) { RoadMarkerIcons(density) }
     AndroidView(
         modifier = modifier.clipToBounds(),
         factory = { context ->
@@ -154,6 +159,8 @@ fun RouteMap(
                         "speed" -> "Speed zone"
                         "speed_advance" -> "Speed change ahead"
                         "deer_zone_enter" -> "Deer crossing area"
+                        "passing_zone_start" -> "Passing zone ahead — oncoming traffic"
+                        "passing_zone_end" -> "Passing zone end"
                         "pedestrian_crossing" -> "Pedestrian crossing"
                         "school_zone", "school_zone_start", "community_safety_zone_start" -> "Community safety zone start"
                         "school_zone_end", "community_safety_zone_end" -> "Community safety zone end"
@@ -164,7 +171,7 @@ fun RouteMap(
                     map.addMarker(
                         MarkerOptions().position(LatLng(marker.latitude, marker.longitude))
                             .title(title).snippet(marker.note)
-                            .icon(BitmapDescriptorFactory.defaultMarker(hue))
+                            .icon(roadIcons.icon(marker.kind, hue))
                     )?.tag = marker
                 }
 
@@ -175,6 +182,14 @@ fun RouteMap(
                             is MarkerEntity -> { onHistoryMarkerSelected?.invoke(tag); true }
                             else -> false
                         }
+                    }
+                } else if (onLiveMarkerSelected != null) {
+                    map.setOnMarkerClickListener { googleMarker ->
+                        val marker = googleMarker.tag as? MarkerEntity
+                        if (marker != null) {
+                            onLiveMarkerSelected.invoke(marker)
+                            true
+                        } else false
                     }
                 } else {
                     map.setOnMarkerClickListener(null)

@@ -78,6 +78,7 @@ import com.grant.routecollector.service.RouteMarkerMapOverlayService
 import com.grant.routecollector.ui.RouteMap
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.update
 import java.util.UUID
 import java.text.DateFormat
 import java.util.Date
@@ -314,6 +315,45 @@ private fun RouteCollectorScreen() {
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
     val postedSpeed by TrackingState.currentPostedSpeed.collectAsStateWithLifecycle()
     val actualSpeed by TrackingState.latestSpeedKph.collectAsStateWithLifecycle()
+    // Saved-marker editing is independent of the ten-second capture review.
+    var selectedLiveMarker by remember(activeDriveId) { mutableStateOf<MarkerEntity?>(null) }
+    var liveMarkerDeadline by remember(activeDriveId) { mutableLongStateOf(0L) }
+    var liveMarkerSeconds by remember(activeDriveId) { mutableIntStateOf(3) }
+    var deletedLiveMarker by remember { mutableStateOf<MarkerEntity?>(null) }
+    var liveUndoDeadline by remember { mutableLongStateOf(0L) }
+    var liveMarkerWriteBusy by remember { mutableStateOf(false) }
+    var liveMarkerError by remember { mutableStateOf<String?>(null) }
+    val mayEditLiveMarker = activeDriveId != null && actualSpeed?.let { it in 0f..1f } == true
+    fun mayEditLiveMarkerNow(): Boolean =
+        TrackingState.activeDriveId.value != null &&
+            TrackingState.latestSpeedKph.value?.let { it in 0f..1f } == true
+
+    LaunchedEffect(selectedLiveMarker, liveMarkerDeadline, mayEditLiveMarker) {
+        if (!mayEditLiveMarker) {
+            selectedLiveMarker = null
+        } else if (selectedLiveMarker != null) {
+            while (true) {
+                val remaining = liveMarkerDeadline - SystemClock.elapsedRealtime()
+                if (remaining <= 0L) break
+                liveMarkerSeconds = ((remaining + 999L) / 1000L).toInt()
+                delay(minOf(remaining, 100L))
+            }
+            // Expiry is Keep: no database write.
+            selectedLiveMarker = null
+        }
+    }
+    LaunchedEffect(deletedLiveMarker, liveUndoDeadline) {
+        if (deletedLiveMarker != null) {
+            delay((liveUndoDeadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+            deletedLiveMarker = null
+        }
+    }
+    LaunchedEffect(liveMarkerError) {
+        if (liveMarkerError != null) {
+            delay(5_000L)
+            liveMarkerError = null
+        }
+    }
     val collectedSpeed by TrackingState.currentSpeedIsCollected.collectAsStateWithLifecycle()
     var showSettings by remember { mutableStateOf(false) }
     var settingsSection by remember { mutableStateOf("Update") }
@@ -546,6 +586,44 @@ private fun RouteCollectorScreen() {
     val visibleCameraPrompt = driverAlert?.kind == "red_light_camera_remove_available" && driverAlert?.markerId != null
     fun keepActiveReview(kind: String) {
         dismissedActiveReviews = dismissedActiveReviews + kind
+    }
+    // Each visible review gets its own window; new arrivals must not reset older timers.
+    // A timeout performs only the non-destructive Keep action.
+    val reviewTimeoutMillis = 10_000L
+    recentZones.forEach { zone ->
+        key(zone.markerId, zone.timestamp) {
+            LaunchedEffect(activeDriveId) {
+                delay(reviewTimeoutMillis)
+                TrackingState.recentZones.update { current -> current.filterNot { it == zone } }
+            }
+        }
+    }
+    LaunchedEffect(activeDriveId, postedSpeed, visibleSpeedReview) {
+        if (visibleSpeedReview) {
+            delay(reviewTimeoutMillis)
+            if (TrackingState.activeDriveId.value == activeDriveId &&
+                TrackingState.currentPostedSpeed.value == postedSpeed) speedReviewDismissed = true
+        }
+    }
+    visibleActiveReviews.forEach { kind ->
+        key(kind) {
+            LaunchedEffect(activeDriveId) {
+                delay(reviewTimeoutMillis)
+                if (TrackingState.activeDriveId.value == activeDriveId &&
+                    (kind in TrackingState.activeZoneKinds.value || kind in TrackingState.activeRoadAlerts.value)) {
+                    keepActiveReview(kind)
+                }
+            }
+        }
+    }
+    LaunchedEffect(activeDriveId, driverAlert, visibleCameraPrompt) {
+        if (visibleCameraPrompt) {
+            delay(reviewTimeoutMillis)
+            if (TrackingState.activeDriveId.value == activeDriveId &&
+                TrackingState.driverAlert.compareAndSet(driverAlert, null)) {
+                keepActiveReview("camera")
+            }
+        }
     }
     val hardBrakeActive by TrackingState.hardBrakeActive.collectAsStateWithLifecycle()
     val hardBrakeG by TrackingState.hardBrakeG.collectAsStateWithLifecycle()
@@ -1490,7 +1568,7 @@ private fun RouteCollectorScreen() {
                             Box(Modifier.weight(1f)) {
                                 OutlinedButton(onClick = { speedMenu = true }, modifier = Modifier.fillMaxWidth()) { Text("$markerSpeed km/h") }
                                 DropdownMenu(expanded = speedMenu, onDismissRequest = { speedMenu = false }) {
-                                    listOf(30,40,50,60,70,80,90,100,110).forEach { speed ->
+                                    listOf(20,30,40,50,60,70,80,90,100,110).forEach { speed ->
                                         DropdownMenuItem(
                                             text = { Text(if (speed == markerSpeed) "✓  $speed km/h" else "   $speed km/h") },
                                             onClick = { markerSpeed = speed; pendingSpeedChosen = true; speedMenu = false },
@@ -1539,15 +1617,14 @@ private fun RouteCollectorScreen() {
                     }
                     if (recentZones.isNotEmpty() || visibleSpeedReview || visibleActiveReviews.isNotEmpty() || visibleCameraPrompt) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            Text("Auto-keeps after 10s", modifier = Modifier.align(Alignment.CenterVertically).weight(1f), style = MaterialTheme.typography.labelSmall)
                             TextButton(onClick = {
                                 // Same non-destructive acknowledgement as the individual Keep buttons.
                                 val visibleIds = recentZones.map { it.markerId }.toSet()
-                                TrackingState.recentZones.value = TrackingState.recentZones.value.filterNot { it.markerId in visibleIds }
+                                TrackingState.recentZones.update { current -> current.filterNot { it.markerId in visibleIds } }
                                 if (visibleSpeedReview) speedReviewDismissed = true
                                 dismissedActiveReviews = dismissedActiveReviews + visibleActiveReviews
-                                if (visibleCameraPrompt && TrackingState.driverAlert.value == driverAlert) {
-                                    TrackingState.driverAlert.value = null
-                                }
+                                if (visibleCameraPrompt) TrackingState.driverAlert.compareAndSet(driverAlert, null)
                             }) { Text("Keep all") }
                         }
                     }
@@ -1716,8 +1793,107 @@ private fun RouteCollectorScreen() {
                         } else null,
                         historySegmentStart = historySegmentPoint,
                         onHistoryMarkerSelected = if (activeDriveId == null && selectedHistoryDriveId != null) { marker -> historyMarkerEdit = marker } else null,
+                        onLiveMarkerSelected = if (mayEditLiveMarker) { marker ->
+                            if (!liveMarkerWriteBusy && deletedLiveMarker == null && mayEditLiveMarkerNow() &&
+                                TrackingState.activeDriveId.value == activeDriveId) {
+                                liveMarkerError = null
+                                liveMarkerSeconds = 3
+                                liveMarkerDeadline = SystemClock.elapsedRealtime() + 3_000L
+                                selectedLiveMarker = marker
+                            }
+                        } else null,
                         modifier = Modifier.fillMaxSize()
                     )
+                    if (mayEditLiveMarker) {
+                        selectedLiveMarker?.let { marker ->
+                            Surface(
+                                modifier = Modifier.align(Alignment.BottomCenter).padding(8.dp).fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                tonalElevation = 6.dp,
+                                shadowElevation = 4.dp
+                            ) {
+                                Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(marker.kind.replace('_', ' ').replaceFirstChar { it.uppercase() },
+                                            style = MaterialTheme.typography.titleSmall)
+                                        Text("Keeps automatically in ${liveMarkerSeconds}s",
+                                            style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    Button(
+                                        enabled = !liveMarkerWriteBusy,
+                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error,
+                                            contentColor = MaterialTheme.colorScheme.onError),
+                                        onClick = {
+                                            if (selectedLiveMarker != marker ||
+                                                SystemClock.elapsedRealtime() >= liveMarkerDeadline ||
+                                                !mayEditLiveMarkerNow() ||
+                                                TrackingState.activeDriveId.value != activeDriveId || liveMarkerWriteBusy) {
+                                                selectedLiveMarker = null
+                                            } else {
+                                                selectedLiveMarker = null
+                                                liveMarkerWriteBusy = true
+                                                scope.launch {
+                                                    try {
+                                                        val removed = dao.deleteSavedMarkerForUndo(marker.id)
+                                                        if (removed != null) {
+                                                            liveUndoDeadline = SystemClock.elapsedRealtime() + 5_000L
+                                                            deletedLiveMarker = removed
+                                                        } else liveMarkerError = "Marker already removed"
+                                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                                        throw e
+                                                    } catch (e: Exception) {
+                                                        liveMarkerError = "Could not delete marker"
+                                                    } finally {
+                                                        liveMarkerWriteBusy = false
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    ) { Text("Delete") }
+                                }
+                            }
+                        }
+                        deletedLiveMarker?.let { marker ->
+                            Surface(
+                                modifier = Modifier.align(Alignment.BottomCenter).padding(8.dp).fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                tonalElevation = 6.dp,
+                                shadowElevation = 4.dp
+                            ) {
+                                Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Marker deleted", modifier = Modifier.weight(1f))
+                                    TextButton(
+                                        enabled = !liveMarkerWriteBusy,
+                                        onClick = {
+                                            if (deletedLiveMarker == marker &&
+                                                SystemClock.elapsedRealtime() < liveUndoDeadline &&
+                                                mayEditLiveMarkerNow() && !liveMarkerWriteBusy) {
+                                                liveMarkerWriteBusy = true
+                                                scope.launch {
+                                                    try {
+                                                        dao.restoreSavedMarker(marker)
+                                                        deletedLiveMarker = null
+                                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                                        throw e
+                                                    } catch (e: Exception) {
+                                                        liveMarkerError = "Could not restore marker"
+                                                    } finally {
+                                                        liveMarkerWriteBusy = false
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    ) { Text("Undo") }
+                                }
+                            }
+                        }
+                        liveMarkerError?.let { message ->
+                            Surface(modifier = Modifier.align(Alignment.TopCenter).padding(8.dp),
+                                shape = RoundedCornerShape(8.dp), tonalElevation = 6.dp) {
+                                Text(message, modifier = Modifier.padding(10.dp))
+                            }
+                        }
+                    }
                 }
             }
         }

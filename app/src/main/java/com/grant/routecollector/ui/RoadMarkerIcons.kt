@@ -16,6 +16,7 @@ internal class RoadMarkerIcons(private val density: Float) {
     fun icon(kind: String, fallbackHue: Float): BitmapDescriptor {
         val symbol = when (kind) {
             "deer_zone_enter" -> "deer"
+            "pedestrian_crossing" -> "pedestrian"
             "passing_zone_start", "passing_zone_end" -> "passing"
             else -> return BitmapDescriptorFactory.defaultMarker(fallbackHue)
         }
@@ -39,7 +40,11 @@ internal class RoadMarkerIcons(private val density: Float) {
             cubicTo(42f, 33f, 27f, 44f, 22f, 52f)
             close()
         }
-        p.color = if (symbol == "deer") Color.rgb(255, 166, 45) else Color.rgb(32, 54, 49)
+        p.color = when (symbol) {
+            "deer" -> Color.rgb(255, 166, 45)
+            "pedestrian" -> Color.rgb(255, 218, 48)
+            else -> Color.rgb(32, 54, 49)
+        }
         canvas.drawPath(pin, p)
         p.color = Color.WHITE
         p.style = Paint.Style.STROKE
@@ -57,6 +62,11 @@ internal class RoadMarkerIcons(private val density: Float) {
             canvas.drawLine(29f, 10f, 29f, 31f, p)
             canvas.drawLine(29f, 31f, 23f, 25f, p)
             canvas.drawLine(29f, 31f, 35f, 25f, p)
+        } else if (symbol == "pedestrian") {
+            // Two walking figures on a bright yellow crossing-warning pin.
+            p.color = Color.rgb(25, 25, 25)
+            drawPedestrian(canvas, p, 13f, 10f, 1f)
+            drawPedestrian(canvas, p, 30f, 14f, 0.82f)
         } else {
             // A dark deer silhouette: body, neck, head, legs and branching antlers.
             p.color = Color.rgb(48, 35, 22)
@@ -81,5 +91,22 @@ internal class RoadMarkerIcons(private val density: Float) {
             canvas.drawLine(33f, 8f, 37f, 7f, p)
         }
         return BitmapDescriptorFactory.fromBitmap(bitmap)
+    }
+
+    private fun drawPedestrian(canvas: Canvas, p: Paint, x: Float, y: Float, scale: Float) {
+        canvas.save()
+        canvas.translate(x, y)
+        canvas.scale(scale, scale)
+        p.style = Paint.Style.FILL
+        canvas.drawCircle(0f, 0f, 3.3f, p)
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = 3.2f
+        canvas.drawLine(0f, 6f, -1f, 15f, p)
+        canvas.drawLine(0f, 6f, -6f, 12f, p)
+        canvas.drawLine(0f, 6f, 6f, 11f, p)
+        canvas.drawLine(-1f, 15f, -6f, 23f, p)
+        canvas.drawLine(-1f, 15f, 6f, 23f, p)
+        p.style = Paint.Style.FILL
+        canvas.restore()
     }
 }

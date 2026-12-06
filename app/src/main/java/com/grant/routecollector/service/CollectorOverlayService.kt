@@ -61,7 +61,7 @@ class CollectorOverlayService : Service(), TextToSpeech.OnInitListener {
         private const val PREF_SPEED_TOLERANCE_PREFIX = "speed_tolerance_"
         private const val SPEED_INFERENCE_OFFSET_KPH = 8f
         private const val MIN_INFERENCE_SPEED_KPH = 25f
-        private val SPEED_OPTIONS = (30..110 step 10).toList()
+        private val SPEED_OPTIONS = (20..110 step 10).toList()
         private const val OVERLAP_RADIUS_METRES = 120f
         private const val DEER_PAIR_MAX_METRES = 20_000f
         private const val DEER_REVERSE_MIN_DEGREES = 120f
@@ -289,7 +289,7 @@ class CollectorOverlayService : Service(), TextToSpeech.OnInitListener {
     // for example, an observed 58 km/h suggests a 50 km/h sign.
     private fun inferSpeedLimit(actualKph: Float?): Int? {
         if (actualKph == null || !actualKph.isFinite() || actualKph < MIN_INFERENCE_SPEED_KPH) return null
-        return (((actualKph - SPEED_INFERENCE_OFFSET_KPH) / 10f).roundToInt() * 10).coerceIn(30, 110)
+        return (((actualKph - SPEED_INFERENCE_OFFSET_KPH) / 10f).roundToInt() * 10).coerceIn(SPEED_OPTIONS.first(), SPEED_OPTIONS.last())
     }
 
     private fun refreshSpeedMarkerSuggestion(actualKph: Float?) {

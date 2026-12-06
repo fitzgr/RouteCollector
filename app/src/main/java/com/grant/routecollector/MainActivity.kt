@@ -1761,6 +1761,7 @@ private fun TrafficLookaheadSettings() {
                 modifier = Modifier.fillMaxWidth()
             )
             Text(status, style = MaterialTheme.typography.bodySmall)
+            val isOntario = provider == com.grant.routecollector.integration.TrafficCredentials.Provider.ONTARIO_511
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     enabled = !busy && activeDrive == null && value.trim() != saved,
@@ -1780,7 +1781,6 @@ private fun TrafficLookaheadSettings() {
                         }
                     }
                 ) { Text("Save key") }
-                val isOntario = provider == com.grant.routecollector.integration.TrafficCredentials.Provider.ONTARIO_511
                 OutlinedButton(
                     enabled = isOntario && !busy && activeDrive == null && value.isNotBlank() && value == saved,
                     onClick = {

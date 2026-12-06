@@ -42,6 +42,7 @@ fun RouteMap(
     onHistoryPointSelected: ((TrackPointEntity) -> Unit)? = null,
     historySegmentStart: TrackPointEntity? = null,
     onHistoryMarkerSelected: ((MarkerEntity) -> Unit)? = null,
+    onLiveMarkerSelected: ((MarkerEntity) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val density = LocalContext.current.resources.displayMetrics.density
@@ -181,6 +182,14 @@ fun RouteMap(
                             is MarkerEntity -> { onHistoryMarkerSelected?.invoke(tag); true }
                             else -> false
                         }
+                    }
+                } else if (onLiveMarkerSelected != null) {
+                    map.setOnMarkerClickListener { googleMarker ->
+                        val marker = googleMarker.tag as? MarkerEntity
+                        if (marker != null) {
+                            onLiveMarkerSelected.invoke(marker)
+                            true
+                        } else false
                     }
                 } else {
                     map.setOnMarkerClickListener(null)

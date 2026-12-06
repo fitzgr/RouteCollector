@@ -80,6 +80,23 @@ interface RouteDao {
     @Query("DELETE FROM markers WHERE id = :markerId")
     suspend fun deleteMarker(markerId: Long): Int
 
+    @Query("SELECT * FROM markers WHERE id = :markerId LIMIT 1")
+    suspend fun getMarker(markerId: Long): MarkerEntity?
+
+    // Capture the actual persisted row atomically, not a potentially stale map snapshot.
+    @Transaction
+    suspend fun deleteSavedMarkerForUndo(markerId: Long): MarkerEntity? {
+        val marker = getMarker(markerId) ?: return null
+        return if (deleteMarker(markerId) == 1) marker else null
+    }
+
+    @Transaction
+    suspend fun restoreSavedMarker(marker: MarkerEntity) {
+        // Preserve its original identity; road facts survive trip history pruning.
+        val driveId = marker.driveId?.takeIf { getDrive(it) != null }
+        insertMarker(marker.copy(driveId = driveId))
+    }
+
     @Query("DELETE FROM markers WHERE id = (SELECT id FROM markers WHERE driveId = :driveId ORDER BY timestamp DESC LIMIT 1)")
     suspend fun deleteLatestMarker(driveId: Long): Int
     @Query("SELECT * FROM markers WHERE driveId = :driveId ORDER BY timestamp DESC LIMIT 1")

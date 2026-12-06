@@ -10,6 +10,7 @@ import android.view.WindowManager
 import com.grant.routecollector.data.AppDatabase
 import com.grant.routecollector.data.MarkerEntity
 import com.grant.routecollector.data.TrackingState
+import com.grant.routecollector.ui.RoadMarkerIcons
 import com.google.android.gms.maps.CameraUpdateFactory
 import com.google.android.gms.maps.GoogleMap
 import com.google.android.gms.maps.MapView
@@ -35,6 +36,7 @@ class RouteMarkerMapOverlayService : Service() {
     private val dao by lazy { AppDatabase.get(this).dao() }
     private var mapView: MapView? = null
     private var googleMap: GoogleMap? = null
+    private val roadIcons by lazy { RoadMarkerIcons(resources.displayMetrics.density) }
     private var latestState = MapState(emptyList(), null, null, null)
 
     override fun onCreate() {
@@ -117,7 +119,7 @@ class RouteMarkerMapOverlayService : Service() {
                         .position(LatLng(fact.latitude, fact.longitude))
                         .title(markerTitle(fact))
                         .snippet(fact.note)
-                        .icon(BitmapDescriptorFactory.defaultMarker(markerHue(fact)))
+                        .icon(roadIcons.icon(fact.kind, markerHue(fact)))
                 )
             }
     }
@@ -131,6 +133,8 @@ class RouteMarkerMapOverlayService : Service() {
         "senior_safety_zone_start" -> "Senior zone start"
         "senior_safety_zone_end" -> "Senior zone end"
         "deer_zone_enter" -> "Deer crossing boundary"
+        "passing_zone_start" -> "Passing zone ahead — oncoming traffic"
+        "passing_zone_end" -> "Passing zone end"
         else -> fact.kind.replace('_', ' ')
     }
 

@@ -78,6 +78,7 @@ import com.grant.routecollector.service.RouteMarkerMapOverlayService
 import com.grant.routecollector.ui.RouteMap
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.update
 import java.util.UUID
 import java.text.DateFormat
 import java.util.Date
@@ -546,6 +547,44 @@ private fun RouteCollectorScreen() {
     val visibleCameraPrompt = driverAlert?.kind == "red_light_camera_remove_available" && driverAlert?.markerId != null
     fun keepActiveReview(kind: String) {
         dismissedActiveReviews = dismissedActiveReviews + kind
+    }
+    // Each visible review gets its own window; new arrivals must not reset older timers.
+    // A timeout performs only the non-destructive Keep action.
+    val reviewTimeoutMillis = 10_000L
+    recentZones.forEach { zone ->
+        key(zone.markerId, zone.timestamp) {
+            LaunchedEffect(activeDriveId) {
+                delay(reviewTimeoutMillis)
+                TrackingState.recentZones.update { current -> current.filterNot { it == zone } }
+            }
+        }
+    }
+    LaunchedEffect(activeDriveId, postedSpeed, visibleSpeedReview) {
+        if (visibleSpeedReview) {
+            delay(reviewTimeoutMillis)
+            if (TrackingState.activeDriveId.value == activeDriveId &&
+                TrackingState.currentPostedSpeed.value == postedSpeed) speedReviewDismissed = true
+        }
+    }
+    visibleActiveReviews.forEach { kind ->
+        key(kind) {
+            LaunchedEffect(activeDriveId) {
+                delay(reviewTimeoutMillis)
+                if (TrackingState.activeDriveId.value == activeDriveId &&
+                    (kind in TrackingState.activeZoneKinds.value || kind in TrackingState.activeRoadAlerts.value)) {
+                    keepActiveReview(kind)
+                }
+            }
+        }
+    }
+    LaunchedEffect(activeDriveId, driverAlert, visibleCameraPrompt) {
+        if (visibleCameraPrompt) {
+            delay(reviewTimeoutMillis)
+            if (TrackingState.activeDriveId.value == activeDriveId &&
+                TrackingState.driverAlert.compareAndSet(driverAlert, null)) {
+                keepActiveReview("camera")
+            }
+        }
     }
     val hardBrakeActive by TrackingState.hardBrakeActive.collectAsStateWithLifecycle()
     val hardBrakeG by TrackingState.hardBrakeG.collectAsStateWithLifecycle()
@@ -1539,15 +1578,14 @@ private fun RouteCollectorScreen() {
                     }
                     if (recentZones.isNotEmpty() || visibleSpeedReview || visibleActiveReviews.isNotEmpty() || visibleCameraPrompt) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            Text("Auto-keeps after 10s", modifier = Modifier.align(Alignment.CenterVertically).weight(1f), style = MaterialTheme.typography.labelSmall)
                             TextButton(onClick = {
                                 // Same non-destructive acknowledgement as the individual Keep buttons.
                                 val visibleIds = recentZones.map { it.markerId }.toSet()
-                                TrackingState.recentZones.value = TrackingState.recentZones.value.filterNot { it.markerId in visibleIds }
+                                TrackingState.recentZones.update { current -> current.filterNot { it.markerId in visibleIds } }
                                 if (visibleSpeedReview) speedReviewDismissed = true
                                 dismissedActiveReviews = dismissedActiveReviews + visibleActiveReviews
-                                if (visibleCameraPrompt && TrackingState.driverAlert.value == driverAlert) {
-                                    TrackingState.driverAlert.value = null
-                                }
+                                if (visibleCameraPrompt) TrackingState.driverAlert.compareAndSet(driverAlert, null)
                             }) { Text("Keep all") }
                         }
                     }

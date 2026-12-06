@@ -529,6 +529,12 @@ private fun RouteCollectorScreen() {
     }
 
     val prefs = remember { context.getSharedPreferences("routecollector_overlay", android.content.Context.MODE_PRIVATE) }
+    // User-entered credentials are stored locally; integrations must explicitly opt in to use them.
+    val apiKeyPrefs = remember { context.getSharedPreferences("drivebuddy_api_keys", android.content.Context.MODE_PRIVATE) }
+    val apiKeyLabels = listOf("Ontario 511", "Traffic service", "Additional service 1", "Additional service 2")
+    var apiKeyValues by remember {
+        mutableStateOf(apiKeyLabels.indices.map { apiKeyPrefs.getString("api_key_$it", "") ?: "" })
+    }
     // Debug shadow-only receiver settings. Off by default; never a vehicle control setting.
     val shadowPrefs = remember { context.getSharedPreferences("drivebuddy_shadow", android.content.Context.MODE_PRIVATE) }
     var shadowEnabled by remember { mutableStateOf(shadowPrefs.getBoolean("enabled", false)) }
@@ -1062,7 +1068,7 @@ private fun RouteCollectorScreen() {
                         TextButton(onClick = { showSettings = false }) { Text("Done") }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        val sections = if (BuildConfig.DEBUG) listOf("Update", "General", "Comma") else listOf("Update", "General")
+                        val sections = if (BuildConfig.DEBUG) listOf("Update", "General", "Comma", "API Keys") else listOf("Update", "General", "API Keys")
                         sections.forEach { section ->
                             if (settingsSection == section) {
                                 Button(onClick = { settingsSection = section }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) { Text(section, maxLines = 1) }
@@ -1123,6 +1129,22 @@ private fun RouteCollectorScreen() {
                         OutlinedButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(updateWebUrl ?: "https://github.com/fitzgr/RouteCollector/releases/tag/latest-debug"))) }) { Text("Open latest release in browser") }
                         Text("Install the update when safely parked. Android may ask you to allow installs from this app.", style = MaterialTheme.typography.bodySmall)
 
+                                }
+                                "API Keys" -> {
+                                    Text("API keys", style = MaterialTheme.typography.titleMedium)
+                                    Text("Enter keys here when available. Keys are saved on this device only. Service integrations are not enabled by entering a key.", style = MaterialTheme.typography.bodySmall)
+                                    apiKeyLabels.forEachIndexed { index, label ->
+                                        OutlinedTextField(
+                                            value = apiKeyValues[index],
+                                            onValueChange = { value ->
+                                                apiKeyValues = apiKeyValues.toMutableList().also { it[index] = value }
+                                                apiKeyPrefs.edit().putString("api_key_$index", value).apply()
+                                            },
+                                            label = { Text(label) },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
                                 }
                                 "General" -> {
                                     Text("General configuration", style = MaterialTheme.typography.titleMedium)

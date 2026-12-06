@@ -20,6 +20,7 @@ internal class Ontario511Client(private val developerKey: String) {
     sealed interface Result {
         data class Data(val records: JSONArray, val receivedElapsedMs: Long) : Result
         data object NotConfigured : Result
+        data object Rejected : Result
         data object RateLimited : Result
         data object Unavailable : Result
     }
@@ -73,6 +74,7 @@ internal class Ontario511Client(private val developerKey: String) {
                     }
                     Result.Data(JSONArray(payload), SystemClock.elapsedRealtime())
                 }
+                401, 403 -> Result.Rejected
                 429 -> {
                     backOff()
                     Result.RateLimited

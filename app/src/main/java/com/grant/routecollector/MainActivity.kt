@@ -984,7 +984,7 @@ private fun RouteCollectorScreen() {
                         TextButton(onClick = { showSettings = false }) { Text("Done") }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        val sections = if (BuildConfig.DEBUG) listOf("Update", "General", "Comma") else listOf("Update", "General")
+                        val sections = if (BuildConfig.DEBUG) listOf("Update", "General", "Comma", "Traffic") else listOf("Update", "General", "Traffic")
                         sections.forEach { section ->
                             if (settingsSection == section) {
                                 Button(onClick = { settingsSection = section }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) { Text(section, maxLines = 1) }
@@ -1100,6 +1100,7 @@ private fun RouteCollectorScreen() {
                             }
                         }
                                 }
+                                "Traffic" -> { TrafficLookaheadSettings() }
                                 "Comma" -> {
                         if (BuildConfig.DEBUG) {
                             HorizontalDivider()
@@ -1722,3 +1723,98 @@ private fun RouteCollectorScreen() {
             }
         }
     }
+
+@Composable
+private fun TrafficLookaheadSettings() {
+    val context = LocalContext.current
+    val store = remember { com.grant.routecollector.integration.TrafficCredentials(context) }
+    val scope = rememberCoroutineScope()
+    val activeDrive by TrackingState.activeDriveId.collectAsStateWithLifecycle()
+    Text("Traffic Lookahead", style = MaterialTheme.typography.titleMedium)
+    Text("Phone-only advisory feature. No changes to cruise control. Live monitoring is not yet available in this configuration build.")
+    Text("Zero-dollar mode: paid provider requests are blocked until quota protections are verified.", style = MaterialTheme.typography.bodySmall)
+    com.grant.routecollector.integration.TrafficCredentials.Provider.values().forEach { provider ->
+        key(provider) {
+            var value by remember { mutableStateOf("") }
+            var saved by remember { mutableStateOf<String?>(null) }
+            var status by remember { mutableStateOf("Loading") }
+            var busy by remember { mutableStateOf(true) }
+            LaunchedEffect(provider) {
+                val result = withContext(Dispatchers.IO) { runCatching { store.read(provider) } }
+                if (result.isSuccess) {
+                    value = result.getOrThrow()
+                    saved = value
+                    status = if (value.isBlank()) "Missing" else "Saved — not validated"
+                } else {
+                    status = "Stored key unavailable — enter a replacement"
+                }
+                busy = false
+            }
+            Text(provider.label, style = MaterialTheme.typography.titleSmall)
+            OutlinedTextField(
+                value = value,
+                onValueChange = { value = it; status = "Unsaved" },
+                label = { Text("API key") },
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true,
+                enabled = !busy && activeDrive == null,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text(status, style = MaterialTheme.typography.bodySmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    enabled = !busy && activeDrive == null && value.trim() != saved,
+                    onClick = {
+                        val candidate = value.trim()
+                        busy = true
+                        scope.launch {
+                            val ok = withContext(Dispatchers.IO) {
+                                runCatching { store.save(provider, candidate) }.getOrDefault(false)
+                            }
+                            if (ok) {
+                                saved = candidate
+                                value = candidate
+                                status = if (candidate.isBlank()) "Missing" else "Saved — not validated"
+                            } else status = "Could not save key"
+                            busy = false
+                        }
+                    }
+                ) { Text("Save key") }
+                val isOntario = provider == com.grant.routecollector.integration.TrafficCredentials.Provider.ONTARIO_511
+                OutlinedButton(
+                    enabled = isOntario && !busy && activeDrive == null && value.isNotBlank() && value == saved,
+                    onClick = {
+                        busy = true
+                        val candidate = value
+                        scope.launch {
+                            status = withContext(Dispatchers.IO) {
+                                val p = context.getSharedPreferences("traffic_validation_v1", android.content.Context.MODE_PRIVATE)
+                                val now = System.currentTimeMillis()
+                                val prior = p.getLong("ontario_attempt", 0)
+                                if (prior > 0 && now - prior < 120_000L) {
+                                    "Rate limited — retry later"
+                                } else if (!p.edit().putLong("ontario_attempt", now).commit()) {
+                                    "Unavailable — could not reserve request"
+                                } else {
+                                    when (com.grant.routecollector.integration.Ontario511Client(candidate).fetch(
+                                        com.grant.routecollector.integration.Ontario511Client.Feed.EVENTS
+                                    )) {
+                                        is com.grant.routecollector.integration.Ontario511Client.Result.Data -> "Valid — event feed responded"
+                                        com.grant.routecollector.integration.Ontario511Client.Result.Rejected -> "Ontario 511 key needs refreshing or permission"
+                                        com.grant.routecollector.integration.Ontario511Client.Result.RateLimited -> "Rate limited — retry later"
+                                        com.grant.routecollector.integration.Ontario511Client.Result.NotConfigured -> "Missing"
+                                        com.grant.routecollector.integration.Ontario511Client.Result.Unavailable -> "Unavailable — key not verified"
+                                    }
+                                }
+                            }
+                            busy = false
+                        }
+                    }
+                ) { Text("Test key") }
+            }
+            if (!isOntario) Text("Validation disabled pending zero-charge safeguards.", style = MaterialTheme.typography.bodySmall)
+            HorizontalDivider()
+        }
+    }
+    Text("Configure keys while parked. Missing or unverified data never means the road is clear.", style = MaterialTheme.typography.bodySmall)
+}

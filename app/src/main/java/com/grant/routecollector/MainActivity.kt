@@ -953,6 +953,7 @@ private fun RouteCollectorScreen() {
                 Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("Drive Buddy", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                        Text(BuildConfig.GIT_COMMIT_SHORT, style = MaterialTheme.typography.labelSmall)
                         Button(onClick = {
                             if (activeDriveId == null) scope.launch {
                                 autoStartArmed = true

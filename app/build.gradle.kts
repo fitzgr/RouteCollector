@@ -10,7 +10,10 @@ val localProperties = Properties().apply {
     val file = rootProject.file("local.properties")
     if (file.exists()) file.inputStream().use(::load)
 }
-val mapsApiKey = localProperties.getProperty("MAPS_API_KEY", "")
+'val mapsApiKey = localProperties.getProperty("MAPS_API_KEY", "")
+val gitCommitShort = providers.exec {
+    commandLine("git", "rev-parse", "--short=7", "HEAD")
+}.standardOutput.asText.map { it.trim() }.getOrElse("unknown")'
 
 android {
     namespace = "com.grant.routecollector"
@@ -26,6 +29,7 @@ android {
         val buildVersionCode = (System.currentTimeMillis() / 60_000L - 28_000_000L).toInt()
         versionCode = buildVersionCode
         versionName = "0.1.$buildVersionCode"
+        buildConfigField("String", "GIT_COMMIT_SHORT", "\"$gitCommitShort\"")
         manifestPlaceholders["MAPS_API_KEY"] = mapsApiKey
     }
 

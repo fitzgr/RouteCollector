@@ -1192,6 +1192,7 @@ private fun RouteCollectorScreen() {
                             }) { Text("Set") }
                     }
                     if (showSettings) {
+                        Column(Modifier.fillMaxWidth().heightIn(max = 380.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Settings", style = MaterialTheme.typography.labelMedium)
                         HorizontalDivider()
                         Text("TomTom live traffic flow (read-only)", style = MaterialTheme.typography.labelLarge)
@@ -1471,6 +1472,7 @@ private fun RouteCollectorScreen() {
                                 TextButton(onClick = { toleranceValue = (toleranceValue + 1).coerceAtMost(20); prefs.edit().putInt("speed_tolerance_$toleranceSpeed", toleranceValue).apply() }) { Text("+") }
                             }
                         }
+                        } // scrollable settings content
                     }
                     if (driverAlert?.kind == "red_light_camera_remove_available" && driverAlert?.markerId != null) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

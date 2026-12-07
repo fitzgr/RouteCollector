@@ -29,6 +29,30 @@ class DriveBuddyShadowClient(private val endpointUrl: String, private val token:
      * A null return means unsupported, stale, disconnected or invalid;
      * it never means that both blind spots are clear.
      */
+    fun readConsole(): List<String> {
+        require(endpointUrl.endsWith("/v1/advisory"))
+        val connection = URL(endpointUrl.removeSuffix("/v1/advisory") + "/v1/console")
+            .openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = "GET"
+            connection.connectTimeout = 2000
+            connection.readTimeout = 2000
+            connection.setRequestProperty("X-DriveBuddy-Token", token)
+            if (connection.responseCode != 200) error("HTTP ${connection.responseCode}")
+            val payload = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+            require(payload.optString("schema") == "drivebuddy.receiver_console.v1")
+            require(payload.optString("mode") == "shadow_only" && !payload.optBoolean("appliedToVehicle", true))
+            val entries = payload.getJSONArray("entries")
+            return (0 until entries.length()).map { index ->
+                val e = entries.getJSONObject(index)
+                val time = java.text.DateFormat.getTimeInstance().format(java.util.Date(e.optLong("receivedAtMs")))
+                "$time  ${e.optString("source")}  ${e.optInt("postedSpeedKph")} -> ${e.optInt("targetSpeedKph")} km/h (shadow)"
+            }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
     fun readBlindspots(): BlindspotStatus? {
         require(endpointUrl.endsWith("/v1/advisory")) {
             "Receiver URL must end in /v1/advisory"

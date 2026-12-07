@@ -481,6 +481,25 @@ private fun RouteCollectorScreen() {
     val shadowLeftBlindspot by TrackingState.shadowLeftBlindspot.collectAsStateWithLifecycle()
     val shadowRightBlindspot by TrackingState.shadowRightBlindspot.collectAsStateWithLifecycle()
     val shadowBlindspotStatus by TrackingState.shadowBlindspotStatus.collectAsStateWithLifecycle()
+    var consoleEnabled by remember { mutableStateOf(false) }
+    var consoleStatus by remember { mutableStateOf("Off") }
+    var consoleLines by remember { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(consoleEnabled, shadowEndpoint, shadowToken) {
+        if (!consoleEnabled) return@LaunchedEffect
+        while (true) {
+            try {
+                val lines = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    DriveBuddyShadowClient(shadowEndpoint.trim(), shadowToken).readConsole()
+                }
+                consoleLines = lines
+                consoleStatus = "Connected (receiver advisory log)"
+            } catch (e: Exception) {
+                consoleStatus = "Unavailable: ${e.javaClass.simpleName}"
+                consoleLines = emptyList()
+            }
+            kotlinx.coroutines.delay(2000)
+        }
+    }
     val shadowConfigValid = (shadowEndpoint.startsWith("https://") || shadowEndpoint.startsWith("http://")) &&
         shadowToken.length >= 16 && shadowEndpoint.contains("/v1/advisory")
     var visualAlerts by remember { mutableStateOf(prefs.getBoolean("visual_alerts_enabled", true)) }
@@ -1311,6 +1330,21 @@ private fun RouteCollectorScreen() {
                                 }
                             ) { Text("Test connection (no car control)") }
                             Text("Bridge status: $shadowStatus", style = MaterialTheme.typography.bodySmall)
+                            HorizontalDivider()
+                            Text("Comma receiver console (read-only)", style = MaterialTheme.typography.labelLarge)
+                            Text("Shows the last 30 receiver advisory log entries, not raw CAN or operating-system logs.", style = MaterialTheme.typography.bodySmall)
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Live console (2-second refresh)")
+                                Switch(checked = consoleEnabled, enabled = shadowConfigValid,
+                                    onCheckedChange = { consoleEnabled = it })
+                            }
+                            Text("Console: $consoleStatus", style = MaterialTheme.typography.bodySmall)
+                            if (consoleEnabled) {
+                                Text(if (consoleLines.isEmpty()) "No receiver advisories yet" else consoleLines.joinToString("\n"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp).verticalScroll(rememberScrollState()))
+                            }
+
                             HorizontalDivider()
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

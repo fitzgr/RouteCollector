@@ -2,6 +2,9 @@ package com.grant.routecollector
 
 import android.Manifest
 import android.content.Intent
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.app.PictureInPictureParams
@@ -1370,6 +1373,40 @@ private fun RouteCollectorScreen() {
                             latestChanges.take(5).forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
                         }
                         Text("Update: $updateStatus", style = MaterialTheme.typography.bodySmall)
+                        Text("Update channel: latest-debug (separate from test prereleases)", style = MaterialTheme.typography.bodySmall)
+                        var updateCopyFeedback by remember { mutableStateOf(false) }
+                        OutlinedButton(onClick = {
+                            val checked = updateLastCheckedAt?.let {
+                                java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.CANADA).format(Date(it))
+                            } ?: "Never"
+                            val report = buildString {
+                                appendLine("Drive Buddy software update diagnostics")
+                                appendLine("Installed: ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})")
+                                appendLine("Update channel: latest-debug")
+                                appendLine("Manifest: https://github.com/fitzgr/RouteCollector/releases/download/latest-debug/update.json")
+                                appendLine("Latest: ${latestBuildLabel ?: "Unknown"}")
+                                appendLine("Latest build code: $latestBuildCode")
+                                appendLine("Build duration: ${latestBuildDuration ?: "Unknown"}")
+                                appendLine("Update available: $updateReady")
+                                appendLine("Update status: $updateStatus")
+                                appendLine("Last checked: $checked (check #$updateCheckCount)")
+                                appendLine("Build in progress: $updateBusy")
+                                appendLine("Release page: ${updateWebUrl ?: "https://github.com/fitzgr/RouteCollector/releases/tag/latest-debug"}")
+                                appendLine("Changes:")
+                                if (latestChanges.isEmpty()) appendLine("  None reported")
+                                else latestChanges.forEach { appendLine("  - $it") }
+                                appendLine("Comma bridge: $shadowStatus")
+                                appendLine("Blind-spot connection: $shadowBlindspotStatus")
+                                appendLine("Receiver console: $consoleStatus")
+                                appendLine("TomTom: $tomTomStatus")
+                                // Deliberately exclude API keys, tokens, and private receiver addresses.
+                            }
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            clipboard.setPrimaryClip(ClipData.newPlainText("Drive Buddy update diagnostics", report))
+                            updateCopyFeedback = true
+                        }) { Text("Copy update diagnostics") }
+                        if (updateCopyFeedback) Text("Diagnostics copied (credentials excluded)", style = MaterialTheme.typography.bodySmall)
+
                         updateLastCheckedAt?.let { checked ->
                             Text("Last checked: " + java.text.SimpleDateFormat("h:mm:ss a", Locale.getDefault()).format(Date(checked)) + " • check #$updateCheckCount", style = MaterialTheme.typography.bodySmall)
                         }

@@ -65,6 +65,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.grant.routecollector.integration.DriveBuddyShadowClient
+import com.grant.routecollector.integration.TomTomTraffic
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.grant.routecollector.data.*
@@ -472,6 +473,10 @@ private fun RouteCollectorScreen() {
     }
     var shadowEndpoint by remember { mutableStateOf(shadowPrefs.getString("endpoint", "") ?: "") }
     var shadowToken by remember { mutableStateOf(shadowPrefs.getString("token", "") ?: "") }
+    var tomTomKey by remember { mutableStateOf(TomTomTraffic.key(context)) }
+    var tomTomEnabled by remember { mutableStateOf(TomTomTraffic.enabled(context)) }
+    val tomTomStatus by TrackingState.tomTomStatus.collectAsStateWithLifecycle()
+    val tomTomFlow by TrackingState.tomTomFlow.collectAsStateWithLifecycle()
     val shadowStatus by TrackingState.shadowStatus.collectAsStateWithLifecycle()
     val shadowLeftBlindspot by TrackingState.shadowLeftBlindspot.collectAsStateWithLifecycle()
     val shadowRightBlindspot by TrackingState.shadowRightBlindspot.collectAsStateWithLifecycle()
@@ -1165,6 +1170,36 @@ private fun RouteCollectorScreen() {
                     }
                     if (showSettings) {
                         Text("Settings", style = MaterialTheme.typography.labelMedium)
+                        HorizontalDivider()
+                        Text("TomTom live traffic flow (read-only)", style = MaterialTheme.typography.labelLarge)
+                        Text("Traffic speed is not a posted speed limit. Queries run at most once per minute during a recorded drive; no cruise control changes.", style = MaterialTheme.typography.bodySmall)
+                        OutlinedTextField(
+                            value = tomTomKey,
+                            onValueChange = {
+                                tomTomKey = it
+                                tomTomEnabled = false
+                                TomTomTraffic.configure(context, it, false)
+                            },
+                            label = { Text("TomTom Traffic API key") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Enable live TomTom traffic")
+                            Switch(checked = tomTomEnabled, enabled = tomTomKey.isNotBlank(),
+                                onCheckedChange = {
+                                    tomTomEnabled = it
+                                    TomTomTraffic.configure(context, tomTomKey, it)
+                                })
+                        }
+                        Text("TomTom: $tomTomStatus", style = MaterialTheme.typography.bodySmall)
+                        if (tomTomFlow != null) Text(
+                            "Traffic: ${tomTomFlow!!.currentKph} km/h; free flow: ${tomTomFlow!!.freeFlowKph} km/h" +
+                                if (tomTomFlow!!.closed) " (road closure reported)" else "",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+
                         if (BuildConfig.DEBUG) {
                             HorizontalDivider()
                             Text("Comma bridge — SHADOW TEST ONLY", style = MaterialTheme.typography.labelLarge)

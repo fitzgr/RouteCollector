@@ -37,6 +37,8 @@ object TrackingState {
     val completedDriveId = MutableStateFlow<Long?>(null)
     // Debug shadow-test transport only. Never tied to cruise/CAN control.
     val shadowSettingsRevision = MutableStateFlow(0)
+    val tomTomStatus = MutableStateFlow("Off")
+    val tomTomFlow = MutableStateFlow<com.grant.routecollector.integration.TomTomTraffic.Flow?>(null)
     val shadowStatus = MutableStateFlow("Off")
     // Null = unknown/unavailable/disconnected. Never treat null as a safe empty lane.
     val shadowLeftBlindspot = MutableStateFlow<Boolean?>(null)

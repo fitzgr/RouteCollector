@@ -28,6 +28,7 @@ import com.google.android.gms.location.*
 import com.grant.routecollector.MainActivity
 import com.grant.routecollector.BuildConfig
 import com.grant.routecollector.integration.DriveBuddyShadowClient
+import com.grant.routecollector.integration.TomTomTraffic
 import com.grant.routecollector.data.*
 import com.grant.routecollector.map.RoadSpeedResolver
 import kotlinx.coroutines.CoroutineScope
@@ -123,12 +124,43 @@ class DriveTrackingService : Service(), TextToSpeech.OnInitListener, SensorEvent
     private var latestGpsDecelG = 0f
     private var lastHardBrakeElapsedRealtime = 0L
 
+    private var lastTomTomRequest = 0L
+    private var tomTomInFlight = false
+    private fun pollTomTom(location: Location) {
+        if (!TomTomTraffic.enabled(this) || TomTomTraffic.key(this).isBlank()) {
+            TrackingState.tomTomStatus.value = "Off"
+            TrackingState.tomTomFlow.value = null
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        if (tomTomInFlight || now - lastTomTomRequest < 60_000L) return
+        lastTomTomRequest = now
+        tomTomInFlight = true
+        val lat = location.latitude
+        val lon = location.longitude
+        val key = TomTomTraffic.key(this)
+        scope.launch {
+            try {
+                TrackingState.tomTomStatus.value = "Checking traffic"
+                TrackingState.tomTomFlow.value = TomTomTraffic.fetch(key, lat, lon)
+                TrackingState.tomTomStatus.value = "Live traffic received"
+            } catch (e: Exception) {
+                TrackingState.tomTomFlow.value = null
+                TrackingState.tomTomStatus.value = "Unavailable: " + (e.message ?: "request failed")
+                Log.w("DriveBuddyTomTom", "Traffic request failed: ${e.javaClass.simpleName}")
+            } finally {
+                tomTomInFlight = false
+            }
+        }
+    }
+
     private val callback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
             val id = driveId ?: return
             for (location in result.locations) {
                 TrackingState.latestLat.value = location.latitude; TrackingState.latestLon.value = location.longitude
                 val actualSpeedKph = if (location.hasSpeed()) location.speed * 3.6f else null
+                pollTomTom(location)
                 updateBrakingFromGps(location)
                 TrackingState.latestSpeedKph.value = actualSpeedKph; updateTravelBearing(location, actualSpeedKph); clearSafetyZonesAfterTurn(); clearCollectedSpeedAfterTurn(location); bootstrapPostedSpeedFromOsm(location); checkOverSpeedThreshold(actualSpeedKph); if (checkNoMovementAutoEnd(location, actualSpeedKph)) return
                 scope.launch { dao.insertPoint(TrackPointEntity(driveId = id, timestamp = location.time, latitude = location.latitude, longitude = location.longitude, accuracyMetres = location.accuracy, speedMps = if (location.hasSpeed()) location.speed else null)); announceNearbyRoadFacts(location) }

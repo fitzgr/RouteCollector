@@ -27,6 +27,7 @@ import kotlinx.coroutines.delay
 import com.grant.routecollector.integration.DriveBuddyUpdater
 import com.grant.routecollector.integration.ReceiverBackoff
 import com.grant.routecollector.ui.LiveVehicleTelemetryScreen
+import com.grant.routecollector.ui.TelemetryStreamsPilotScreen
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -474,6 +475,10 @@ private fun RouteCollectorScreen() {
     val shadowLeftBlindspot by TrackingState.shadowLeftBlindspot.collectAsStateWithLifecycle()
     val shadowRightBlindspot by TrackingState.shadowRightBlindspot.collectAsStateWithLifecycle()
     val shadowBlindspotStatus by TrackingState.shadowBlindspotStatus.collectAsStateWithLifecycle()
+    var showTelemetryStreamsPilot by remember { mutableStateOf(false) }
+    if (showTelemetryStreamsPilot) {
+        TelemetryStreamsPilotScreen(shadowEndpoint.trim(), shadowToken) { showTelemetryStreamsPilot = false }
+    }
     var showTelemetry by remember { mutableStateOf(false) }
     if (showTelemetry) {
         LiveVehicleTelemetryScreen(shadowEndpoint.trim(), shadowToken) { showTelemetry = false }
@@ -1338,6 +1343,9 @@ private fun RouteCollectorScreen() {
                             HorizontalDivider()
                             OutlinedButton(onClick = { showTelemetry = true }) {
                                 Text("Live Vehicle Telemetry")
+                            }
+                            OutlinedButton(onClick = { showTelemetryStreamsPilot = true }) {
+                                Text("Telemetry Streams (3-signal pilot)")
                             }
                             Text("Comma receiver console (read-only)", style = MaterialTheme.typography.labelLarge)
                             Text("Shows the last 30 receiver advisory log entries, not raw CAN or operating-system logs.", style = MaterialTheme.typography.bodySmall)

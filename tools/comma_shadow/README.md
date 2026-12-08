@@ -71,3 +71,70 @@ also accepts scalar readings at the top level. For example:
 Receivers can return {"available":false} when readings are unavailable. Older
 receivers may return HTTP 404. The app reports these conditions and backs off
 automatically. Snapshots outside a 2.5-second freshness window are marked stale.
+
+## Android display protocol
+
+The Android app derives the paths below from its configured /v1/advisory URL and
+sends X-DriveBuddy-Token on every request. Use HTTPS or a private test LAN.
+Responses are JSON with Cache-Control: no-store. The Android preview and reads
+do not follow redirects. The v2 speed advisory and its existing manual
+60-to-68 km/h connection test remain on /v1/advisory.
+
+### POST /v1/cruise-preview
+
+Example request:
+
+```json
+{"schema":"drivebuddy.cruise_preview.v1","mode":"shadow_only","appliedToVehicle":false,"requestId":"63d68355-3c36-4b9c-b60b-666e081b3a08","deltaKph":-1,"timestampMs":1796706000000}
+```
+
+Use a canonical UUID, a signed JSON integer of +1 or -1, and a Unix epoch
+timestamp in milliseconds within 10 seconds of receiver time. Reject other
+fields or values. A valid request updates a test display or logs the signed
+delta for an operator. The endpoint has no cruise setpoint, accumulation,
+control callbacks, CAN writes, or openpilot command publication. A retry of
+the same request may show the same delta again and has no cumulative effect.
+
+```json
+{"schema":"drivebuddy.cruise_preview_ack.v1","mode":"shadow_only","appliedToVehicle":false,"accepted":true,"requestId":"63d68355-3c36-4b9c-b60b-666e081b3a08","deltaKph":-1}
+```
+
+Return 200 with the exact request ID and delta, 400 for invalid input, and
+401 for missing or invalid authentication. The reference receiver prints
+the delta and exposes the last acknowledgement in authenticated /v1/status.
+
+### GET /v1/telemetry
+
+The sibling openpilot bridge already provides drivebuddy.vehicle_telemetry.v1.
+For the CAR badge, Android requires source openpilot.carState, mode shadow_only,
+available true, appliedToVehicle false, an integer capturedAtMs within 2.5
+seconds of the phone clock, and numeric signals.vEgo in metres per second.
+Android converts vEgo to km/h and labels the fallback GPS. GPS positions and
+the engine route monitor continue to use their existing inputs.
+
+### GET /v1/sign-suggestions
+
+Example contract fixture for a hypothetical detector report:
+
+```json
+{"schema":"drivebuddy.sign_suggestions.v1","mode":"shadow_only","appliedToVehicle":false,"available":true,"source":"openpilot.camera","suggestions":[{"id":"sign_01","capturedAtMs":1796706000000,"speedKph":60,"kind":"advance","confidence":0.94,"latitude":43.65,"longitude":-79.38,"bearing":90}]}
+```
+
+The producer should keep IDs stable across frames and unique across sessions.
+IDs use 1–64 ASCII letters, digits, underscores or hyphens. Supply sign
+coordinates in decimal degrees and the approached heading as an integer in
+0–359 degrees. Send a bounded list of at most 32 recent detections. Android
+accepts limits of 20–130 km/h, confidence of at least 0.80, and captures up
+to 60 seconds old or 2.5 seconds ahead of its clock. Supported kinds are
+zone_begins and advance. Android defers review until fresh speed data
+indicates a stop. It suppresses duplicate IDs and nearby matching readings
+with a similar heading during the process lifetime. Confirmed IDs are saved
+with the map marker for idempotent insertion. Confirmed advance signs use
+the existing speed_advance marker type. Dismissed or unconfirmed reports
+create no marker.
+
+Without a producer, respond with available false, source unavailable and
+an empty suggestions array. The bench receiver has an injectable provider
+and defaults to unavailable. The inspected sibling bridge still needs the
+preview and suggestion routes. A Comma camera detector, geolocation and
+classification validation, and an on-device integration run are pending.

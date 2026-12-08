@@ -16,6 +16,14 @@ interface RouteDao {
     @Insert suspend fun insertPoint(point: TrackPointEntity): Long
     @Insert suspend fun insertMarker(marker: MarkerEntity): Long
 
+    @Query("SELECT EXISTS(SELECT 1 FROM markers WHERE substr(note, -length(:signToken)) = :signToken)")
+    suspend fun hasCameraSign(signToken: String): Boolean
+
+    @Transaction
+    suspend fun saveCameraSign(marker: MarkerEntity, signId: String) {
+        if (!hasCameraSign("; cameraSign=$signId")) insertMarker(marker)
+    }
+
     @Query("SELECT * FROM drives ORDER BY startedAt DESC")
     fun observeDrives(): Flow<List<DriveEntity>>
 

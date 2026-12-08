@@ -22,6 +22,12 @@ object TrackingState {
     val driveTransitionPending = MutableStateFlow(false)
     val latestLat = MutableStateFlow<Double?>(null)
     val latestLon = MutableStateFlow<Double?>(null)
+    @Volatile var gpsSpeedSample: Pair<Float, Long>? = null
+
+    fun freshGpsSpeed(): Float? = gpsSpeedSample?.let { (speed, elapsedMs) ->
+        speed.takeIf { android.os.SystemClock.elapsedRealtime() - elapsedMs in 0L..2500L }
+    }
+
     val latestSpeedKph = MutableStateFlow<Float?>(null)
     val latestBearingDegrees = MutableStateFlow<Float?>(null)
     val currentPostedSpeed = MutableStateFlow<Int?>(null)

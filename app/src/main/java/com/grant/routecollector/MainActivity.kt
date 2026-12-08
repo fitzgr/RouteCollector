@@ -18,6 +18,9 @@ import androidx.core.content.FileProvider
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import com.grant.routecollector.integration.canReviewSign
+import com.grant.routecollector.ui.CameraSignReview
+import com.grant.routecollector.ui.CruisePreviewControls
 import com.grant.routecollector.integration.DriveBuddyUpdater
 import com.grant.routecollector.integration.ReceiverBackoff
 import com.grant.routecollector.ui.LiveVehicleTelemetryScreen
@@ -142,7 +145,10 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun RouteCollectorPipScreen() {
-    val speed by TrackingState.latestSpeedKph.collectAsStateWithLifecycle()
+    val gpsSpeed by TrackingState.latestSpeedKph.collectAsStateWithLifecycle()
+    val app = LocalContext.current.applicationContext as RouteCollectorApp
+    val carSpeed by app.commaDisplayMonitor.vehicleSpeed.collectAsStateWithLifecycle()
+    val speed = carSpeed ?: gpsSpeed
     val postedSpeed by TrackingState.currentPostedSpeed.collectAsStateWithLifecycle()
     val bearing by TrackingState.latestBearingDegrees.collectAsStateWithLifecycle()
     var recordDotVisible by remember { mutableStateOf(true) }
@@ -200,7 +206,7 @@ private fun RouteCollectorPipScreen() {
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(speed?.roundToInt()?.toString() ?: "--", fontSize = (32 * scale).sp, maxLines = 1)
-                    Text("km/h", fontSize = (11 * scale).sp, maxLines = 1)
+                    Text("km/h ${if (carSpeed != null) "CAR" else "GPS"}", fontSize = (11 * scale).sp, maxLines = 1)
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     LiveTravelCompass(lastHeading, Modifier.size((52 * scale).dp))
@@ -314,7 +320,20 @@ private fun RouteCollectorScreen() {
     val allMarkers by allMarkersFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
     val postedSpeed by TrackingState.currentPostedSpeed.collectAsStateWithLifecycle()
-    val actualSpeed by TrackingState.latestSpeedKph.collectAsStateWithLifecycle()
+    val gpsSpeed by TrackingState.latestSpeedKph.collectAsStateWithLifecycle()
+    val displayMonitor = (context.applicationContext as RouteCollectorApp).commaDisplayMonitor
+    val carSpeed by displayMonitor.vehicleSpeed.collectAsStateWithLifecycle()
+    val actualSpeed = carSpeed ?: gpsSpeed
+    val speedSource = if (carSpeed != null) "CAR" else "GPS"
+    val suggestion by displayMonitor.suggestion.collectAsStateWithLifecycle()
+    var reviewAllowed by remember { mutableStateOf(false) }
+    LaunchedEffect(suggestion) {
+        while (suggestion != null) {
+            reviewAllowed = canReviewSign(displayMonitor.freshSpeed(), TrackingState.freshGpsSpeed())
+            delay(200)
+        }
+        reviewAllowed = false
+    }
     val collectedSpeed by TrackingState.currentSpeedIsCollected.collectAsStateWithLifecycle()
     var showSettings by remember { mutableStateOf(false) }
     var driveSummary by remember { mutableStateOf<DriveSummary?>(null) }
@@ -915,7 +934,7 @@ private fun RouteCollectorScreen() {
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            "${if (collectedSpeed) "Collected" else "Posted"} ${postedSpeed?.let { "$it km/h" } ?: "Pending"}   Actual ${actualSpeed?.let { "${it.toInt()} km/h" } ?: "--"}",
+                            "${if (collectedSpeed) "Collected" else "Posted"} ${postedSpeed?.let { "$it km/h" } ?: "Pending"}   Actual ${actualSpeed?.let { "${it.roundToInt()} km/h" } ?: "--"}  [$speedSource]",
                             style = MaterialTheme.typography.bodyLarge,
                             modifier = Modifier.weight(1f)
                         )
@@ -1287,6 +1306,7 @@ private fun RouteCollectorScreen() {
                                 }
                             ) { Text("Test connection (no car control)") }
                             Text("Bridge status: $shadowStatus", style = MaterialTheme.typography.bodySmall)
+                            CruisePreviewControls(receiverUrl, shadowToken, shadowConfigValid)
                             HorizontalDivider()
                             OutlinedButton(onClick = { showTelemetry = true }) {
                                 Text("Live Vehicle Telemetry")
@@ -1559,6 +1579,25 @@ private fun RouteCollectorScreen() {
                     Text(if (historyEditMode == "point") "Tap a collected GPS point to correct or delete it." else if (historySegmentPoint == null) "Tap the first point of the speed segment." else "Tap the second point of the speed segment.", style = MaterialTheme.typography.bodySmall)
                 }
                 HorizontalDivider()
+                suggestion?.takeIf { reviewAllowed && selectedHistoryDriveId == null && !showSettings }?.let { sign ->
+                    CameraSignReview(
+                        sign = sign,
+                        isStopped = { canReviewSign(displayMonitor.freshSpeed(), TrackingState.freshGpsSpeed()) },
+                        save = { speed, advance ->
+                            dao.saveCameraSign(MarkerEntity(
+                                driveId = null,
+                                timestamp = sign.capturedAtMs,
+                                latitude = sign.latitude,
+                                longitude = sign.longitude,
+                                kind = if (advance) "speed_advance" else "speed",
+                                note = "Speed limit $speed" + (if (advance) " advance sign" else "") +
+                                    "; bearing=${sign.bearing}; cameraSign=${sign.id}"
+                            ), sign.id)
+                            displayMonitor.resolve(sign)
+                        },
+                        dismiss = { displayMonitor.resolve(sign) },
+                    )
+                }
                 Box(
                     Modifier
                         .fillMaxWidth()
@@ -1577,6 +1616,7 @@ private fun RouteCollectorScreen() {
                         collectedSpeedActive = collectedSpeed,
                         activeRoadAlerts = activeRoadAlerts,
                         actualSpeedKph = actualSpeed,
+                        signSuggestion = suggestion?.takeIf { reviewAllowed && selectedHistoryDriveId == null && !showSettings },
                         fitRoute = activeDriveId == null && selectedHistoryDriveId != null,
                         onHistoryPointSelected = if (activeDriveId == null && selectedHistoryDriveId != null) { point ->
                             if (historyEditMode == "segment") {

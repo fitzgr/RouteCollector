@@ -10,6 +10,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.viewinterop.AndroidView
 import com.grant.routecollector.data.MarkerEntity
 import com.grant.routecollector.data.TrackPointEntity
+import com.grant.routecollector.integration.SignSuggestion
 import com.google.android.gms.maps.CameraUpdateFactory
 import com.google.android.gms.maps.GoogleMap
 import com.google.android.gms.maps.MapView
@@ -25,7 +26,7 @@ private const val AHEAD_DISTANCE_METRES = 5000f
 private const val AHEAD_BEARING_DEGREES = 70f
 
 @Composable
-fun RouteMap(
+internal fun RouteMap(
     points: List<TrackPointEntity>,
     markers: List<MarkerEntity>,
     currentLat: Double?,
@@ -36,6 +37,7 @@ fun RouteMap(
     collectedSpeedActive: Boolean,
     activeRoadAlerts: Set<String>,
     actualSpeedKph: Float?,
+    signSuggestion: SignSuggestion? = null,
     fitRoute: Boolean = false,
     onHistoryPointSelected: ((TrackPointEntity) -> Unit)? = null,
     historySegmentStart: TrackPointEntity? = null,
@@ -137,6 +139,16 @@ fun RouteMap(
                     val inForwardCone = bearingDifference(travelBearing, from.bearingTo(to)) <= AHEAD_BEARING_DEGREES
                     val capturedBearing = Regex("bearing=(-?\\d+)").find(marker.note)?.groupValues?.getOrNull(1)?.toFloatOrNull()?.takeIf { it >= 0f }
                     inForwardCone && (capturedBearing == null || bearingDifference(travelBearing, capturedBearing) <= AHEAD_BEARING_DEGREES)
+                }
+
+                signSuggestion?.let { sign ->
+                    val signPosition = LatLng(sign.latitude, sign.longitude)
+                    map.moveCamera(CameraUpdateFactory.newLatLngZoom(signPosition, 17f))
+                    map.addMarker(MarkerOptions()
+                        .position(signPosition)
+                        .title("Camera sign suggestion")
+                        .snippet("${sign.speedKph} km/h")
+                        .icon(BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_YELLOW)))
                 }
 
                 visibleMarkers.forEach { marker ->

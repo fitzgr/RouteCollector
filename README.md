@@ -311,6 +311,10 @@ The current Comma telemetry v1 payload has no engine or ignition reading. To ena
 
 ### Version history
 
+- Comma configuration adds authenticated +1 and -1 km/h cruise preview tests with acknowledgements and errors.
+- Speed displays prefer fresh Comma carState data and label the CAR or GPS source.
+- The map supports review of bridge-provided camera sign suggestions while stopped, including confirmation, correction and dismissal. Camera detector deployment and validation on Comma are pending. See the [Comma display protocol](tools/comma_shadow/README.md#android-display-protocol).
+
 - Engine route collection replaces GPS-based session automation, adds a default-on setting and live status, and waits for a supported vehicle signal.
 
 ---

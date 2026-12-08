@@ -30,26 +30,70 @@ class DriveBuddyShadowClient(private val endpointUrl: String, private val token:
         val capturedAtMs: Long,
         val fields: Map<String, String>,
         val engineRunning: Boolean? = null,
+        val vehicleSpeedKph: Float? = null,
     ) {
+        fun freshVehicleSpeed(nowMs: Long) = vehicleSpeedKph?.takeIf { isFresh(nowMs) }
+
         fun isFresh(nowMs: Long): Boolean = capturedAtMs in (nowMs - 2500L)..(nowMs + 2500L)
     }
 
     fun readTelemetry(): TelemetrySnapshot? {
         require(endpointUrl.endsWith("/v1/advisory"))
-        val connection = URL(endpointUrl.removeSuffix("/v1/advisory") + "/v1/telemetry")
+        return parseTelemetry(request("/v1/telemetry"))
+    }
+
+    internal fun sendCruisePreview(deltaKph: Int) {
+        require(deltaKph == 1 || deltaKph == -1)
+        val requestId = java.util.UUID.randomUUID().toString()
+        val body = JSONObject()
+            .put("schema", "drivebuddy.cruise_preview.v1")
+            .put("mode", "shadow_only")
+            .put("appliedToVehicle", false)
+            .put("requestId", requestId)
+            .put("deltaKph", deltaKph)
+            .put("timestampMs", System.currentTimeMillis())
+        val ack = JSONObject(request("/v1/cruise-preview", body))
+        check(ack.opt("schema") == "drivebuddy.cruise_preview_ack.v1" &&
+            ack.opt("mode") == "shadow_only" && ack.opt("appliedToVehicle") == false &&
+            ack.opt("accepted") == true && ack.opt("requestId") == requestId &&
+            ack.opt("deltaKph") == deltaKph) { "Invalid display-only acknowledgement" }
+    }
+
+    internal fun readSignSuggestions(): List<SignSuggestion> {
+        val payload = JSONObject(request("/v1/sign-suggestions"))
+        require(payload.opt("schema") == "drivebuddy.sign_suggestions.v1" &&
+            payload.opt("mode") == "shadow_only" && payload.opt("appliedToVehicle") == false)
+        if (payload.opt("available") != true) return emptyList()
+        require(payload.opt("source") == "openpilot.camera")
+        val items = payload.getJSONArray("suggestions")
+        require(items.length() <= 32)
+        val now = System.currentTimeMillis()
+        return (0 until items.length()).mapNotNull { index ->
+            items.optJSONObject(index)?.let { SignSuggestion.parse(it, now) }
+        }
+    }
+
+    private fun request(path: String, body: JSONObject? = null): String {
+        require(endpointUrl.endsWith("/v1/advisory"))
+        val connection = URL(endpointUrl.removeSuffix("/v1/advisory") + path)
             .openConnection() as HttpURLConnection
         try {
-            connection.requestMethod = "GET"
             connection.instanceFollowRedirects = false
             connection.useCaches = false
             connection.connectTimeout = 1500
             connection.readTimeout = 1500
             connection.setRequestProperty("X-DriveBuddy-Token", token)
             connection.setRequestProperty("Accept", "application/json")
+            if (body != null) {
+                connection.requestMethod = "POST"
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json")
+                connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            }
             val status = connection.responseCode
-            if (status != 200) error("HTTP $status")
+            check(status == 200) { "HTTP $status" }
             val limit = 16 * 1024
-            val body = connection.inputStream.bufferedReader().use { reader ->
+            return connection.inputStream.bufferedReader().use { reader ->
                 val chars = CharArray(limit + 1)
                 var count = 0
                 while (count <= limit) {
@@ -57,10 +101,9 @@ class DriveBuddyShadowClient(private val endpointUrl: String, private val token:
                     if (read < 0) break
                     count += read
                 }
-                check(count <= limit) { "Telemetry response too large" }
+                check(count <= limit) { "Receiver response too large" }
                 String(chars, 0, count)
             }
-            return parseTelemetry(body)
         } finally {
             connection.disconnect()
         }
@@ -84,7 +127,14 @@ class DriveBuddyShadowClient(private val endpointUrl: String, private val token:
             payload.opt("capturedAtMs").let { it is Int || it is Long }) {
             payload.optJSONObject("signals")?.opt("engineRunning") as? Boolean
         } else null
-        return TelemetrySnapshot(timestamp, readings, engineRunning)
+        val vehicleSpeed = if (payload.opt("schema") == "drivebuddy.vehicle_telemetry.v1" &&
+            payload.opt("mode") == "shadow_only" && payload.opt("source") == "openpilot.carState" &&
+            payload.opt("available") == true && payload.opt("appliedToVehicle") == false &&
+            payload.opt("capturedAtMs").let { it is Int || it is Long }) {
+            (payload.optJSONObject("signals")?.opt("vEgo") as? Number)?.toDouble()
+                ?.takeIf { it in 0.0..100.0 }?.times(3.6)?.toFloat()
+        } else null
+        return TelemetrySnapshot(timestamp, readings, engineRunning, vehicleSpeed)
     }
 
     /**

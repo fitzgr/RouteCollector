@@ -165,6 +165,7 @@ class DriveTrackingService : Service(), TextToSpeech.OnInitListener, SensorEvent
                 val actualSpeedKph = if (location.hasSpeed()) location.speed * 3.6f else null
                 pollTomTom(location)
                 updateBrakingFromGps(location)
+                TrackingState.gpsSpeedSample = actualSpeedKph?.let { it to location.elapsedRealtimeNanos / 1_000_000L }
                 TrackingState.latestSpeedKph.value = actualSpeedKph; updateTravelBearing(location, actualSpeedKph); clearSafetyZonesAfterTurn(); clearCollectedSpeedAfterTurn(location); bootstrapPostedSpeedFromOsm(location); checkOverSpeedThreshold(actualSpeedKph)
                 writes.launch {
                     dao.insertPoint(TrackPointEntity(driveId = id, timestamp = location.time, latitude = location.latitude, longitude = location.longitude, accuracyMetres = location.accuracy, speedMps = if (location.hasSpeed()) location.speed else null))
@@ -272,6 +273,7 @@ class DriveTrackingService : Service(), TextToSpeech.OnInitListener, SensorEvent
                 driveId = id
                 warnedReductionMarkerIds.clear(); announcedMarkerIds.clear(); warnedCameraMarkerIds.clear(); verifiedCameraMarkerIds.clear(); camerasCurrentlyInRange.clear(); passiveReverseMarkerIds.clear(); previousMarkerDistances.clear(); markerBearingCache.clear()
                 previousLocationForBearing = null; currentTravelBearing = null; currentSpeedLimit = null; previousSpeedMps = null; previousSpeedTimeMillis = null; latestGpsDecelG = 0f; lastHardBrakeElapsedRealtime = 0L; overSpeedAlertActive = false; overSpeedSinceElapsedRealtime = null; activeDeerPairIds.clear(); lastOsmSpeedAttemptElapsedRealtime = 0L; osmSpeedLookupInFlight = false; speedZoneManuallyCleared = false; lastSpeedRoadBearing = null; resolvedRoadName = null; collectedSpeedRoadName = null
+                TrackingState.gpsSpeedSample = null
                 TrackingState.recentZones.value = emptyList(); TrackingState.hardBrakeActive.value = false; TrackingState.hardBrakeG.value = 0f; TrackingState.hardBrakeCount.value = 0; TrackingState.completedDriveId.value = null; TrackingState.currentPostedSpeed.value = null; TrackingState.currentSpeedIsCollected.value = false; TrackingState.latestSpeedKph.value = null; TrackingState.latestBearingDegrees.value = null; TrackingState.activeZoneKinds.value = emptySet(); TrackingState.currentSpeedIsCollected.value = false; TrackingState.activeDriveId.value = id
                 beginUpdates()
                 writes.launch {
@@ -759,6 +761,7 @@ class DriveTrackingService : Service(), TextToSpeech.OnInitListener, SensorEvent
                 stopService(Intent(this@DriveTrackingService, RouteMarkerMapOverlayService::class.java))
                 TrackingState.currentPostedSpeed.value = null
                 TrackingState.currentSpeedIsCollected.value = false
+                TrackingState.gpsSpeedSample = null
                 TrackingState.latestSpeedKph.value = null
                 TrackingState.latestBearingDegrees.value = null
                 TrackingState.activeZoneKinds.value = emptySet()

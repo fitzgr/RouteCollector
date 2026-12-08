@@ -12,6 +12,7 @@ import json
 import os
 import threading
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -55,9 +56,35 @@ def validate(payload, now_ms=None):
     }
 
 
-def make_handler(token, log_path, blindspot_provider=None):
+def validate_cruise_preview(payload, now_ms=None):
+    now_ms = int(time.time() * 1000) if now_ms is None else now_ms
+    if (not isinstance(payload, dict)
+            or set(payload) != {"schema", "mode", "appliedToVehicle", "requestId", "deltaKph", "timestampMs"}
+            or payload["schema"] != "drivebuddy.cruise_preview.v1"
+            or payload["mode"] != "shadow_only" or payload["appliedToVehicle"] is not False):
+        raise ValueError("display-only cruise preview required")
+    delta = payload["deltaKph"]
+    if type(delta) is not int or delta not in (-1, 1):
+        raise ValueError("deltaKph must be -1 or 1")
+    stamp = payload["timestampMs"]
+    if type(stamp) is not int or abs(now_ms - stamp) > 10_000:
+        raise ValueError("timestampMs must be within 10 seconds of receiver clock")
+    request_id = payload["requestId"]
+    if not isinstance(request_id, str) or len(request_id) != 36 or str(uuid.UUID(request_id)) != request_id:
+        raise ValueError("canonical UUID requestId required")
+    return {
+        "schema": "drivebuddy.cruise_preview_ack.v1",
+        "mode": "shadow_only",
+        "appliedToVehicle": False,
+        "accepted": True,
+        "requestId": request_id,
+        "deltaKph": delta,
+    }
+
+
+def make_handler(token, log_path, blindspot_provider=None, sign_provider=None):
     lock = threading.Lock()
-    last_message = {"record": None}
+    last_message = {"record": None, "preview": None}
 
     class Handler(BaseHTTPRequestHandler):
         def authorized(self):
@@ -65,10 +92,21 @@ def make_handler(token, log_path, blindspot_provider=None):
             return bool(token) and hmac.compare_digest(supplied, token)
 
         def do_GET(self):
-            if self.path not in ("/v1/status", "/v1/blindspots"):
+            if self.path not in ("/v1/status", "/v1/blindspots", "/v1/sign-suggestions"):
                 return self.respond(404, {"error": "unknown path", "appliedToVehicle": False})
             if not self.authorized():
                 return self.respond(401, {"error": "unauthorized", "appliedToVehicle": False})
+            if self.path == "/v1/sign-suggestions":
+                # A provider is injected only by an integration that has real camera reports.
+                reports = sign_provider() if sign_provider is not None else None
+                return self.respond(200, {
+                    "schema": "drivebuddy.sign_suggestions.v1",
+                    "mode": "shadow_only",
+                    "appliedToVehicle": False,
+                    "available": reports is not None,
+                    "source": "openpilot.camera" if reports is not None else "unavailable",
+                    "suggestions": reports[:32] if reports is not None else [],
+                })
             if self.path == "/v1/blindspots":
                 snapshot = blindspot_provider() if blindspot_provider is not None else None
                 if not snapshot or not snapshot.get("available"):
@@ -109,14 +147,16 @@ def make_handler(token, log_path, blindspot_provider=None):
                 return self.respond(200, snapshot)
             with lock:
                 record = last_message["record"]
+                preview = last_message["preview"]
             self.respond(200, {
                 "mode": "shadow_only",
                 "appliedToVehicle": False,
                 "lastReceived": record,
+                "lastCruisePreview": preview,
             })
 
         def do_POST(self):
-            if self.path != "/v1/advisory":
+            if self.path not in ("/v1/advisory", "/v1/cruise-preview"):
                 return self.respond(404, {"error": "unknown path", "appliedToVehicle": False})
             if not self.authorized():
                 return self.respond(401, {"error": "unauthorized", "appliedToVehicle": False})
@@ -125,6 +165,12 @@ def make_handler(token, log_path, blindspot_provider=None):
                 if not 0 < length <= MAX_BODY_BYTES:
                     raise ValueError("body size invalid")
                 payload = json.loads(self.rfile.read(length))
+                if self.path == "/v1/cruise-preview":
+                    result = validate_cruise_preview(payload)
+                    with lock:
+                        last_message["preview"] = result
+                    print(f"DISPLAY ONLY cruise preview: {result['deltaKph']:+d} km/h", flush=True)
+                    return self.respond(200, result)
                 result = validate(payload)
                 record = {
                     "receivedAtMs": int(time.time() * 1000),

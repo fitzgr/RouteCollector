@@ -4,6 +4,7 @@ import tempfile
 import threading
 import time
 import unittest
+import uuid
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError
@@ -116,6 +117,51 @@ class HTTPReceiverTests(unittest.TestCase):
         self.assertEqual(status["lastReceived"]["advisory"]["postedSpeedKph"], 60)
         self.assertFalse(status["appliedToVehicle"])
         self.assertEqual(len(Path(self.log_path).read_text().splitlines()), 1)
+
+    def test_cruise_preview_authentication_validation_and_isolation(self):
+        payload = {
+            "schema": "drivebuddy.cruise_preview.v1",
+            "mode": "shadow_only",
+            "appliedToVehicle": False,
+            "timestampMs": int(time.time() * 1000),
+            "requestId": str(uuid.uuid4()),
+            "deltaKph": 1,
+        }
+
+        def post(body, token=self.token):
+            request = Request(self.endpoint + "/v1/cruise-preview",
+                              data=json.dumps(body).encode(),
+                              headers={"X-DriveBuddy-Token": token}, method="POST")
+            with urlopen(request, timeout=3) as response:
+                return json.load(response)
+
+        with self.assertRaises(HTTPError) as error:
+            post(payload, token="incorrect")
+        self.assertEqual(error.exception.code, 401)
+        for changes in ({"deltaKph": True}, {"deltaKph": 2}, {"appliedToVehicle": True},
+                        {"timestampMs": 0}, {"targetSpeedKph": 61}):
+            with self.subTest(changes=changes), self.assertRaises(HTTPError) as error:
+                post({**payload, **changes})
+            self.assertEqual(error.exception.code, 400)
+        for delta in (1, -1):
+            ack = post({**payload, "deltaKph": delta})
+            self.assertEqual(ack["schema"], "drivebuddy.cruise_preview_ack.v1")
+            self.assertEqual(ack["requestId"], payload["requestId"])
+            self.assertEqual(ack["deltaKph"], delta)
+            self.assertIs(ack["appliedToVehicle"], False)
+        self.assertFalse(Path(self.log_path).exists())
+
+    def test_sign_feed_requires_auth_and_defaults_to_unavailable(self):
+        url = self.endpoint + "/v1/sign-suggestions"
+        with self.assertRaises(HTTPError) as error:
+            urlopen(url, timeout=3)
+        self.assertEqual(error.exception.code, 401)
+        request = Request(url, headers={"X-DriveBuddy-Token": self.token})
+        with urlopen(request, timeout=3) as response:
+            feed = json.load(response)
+        self.assertIs(feed["available"], False)
+        self.assertIs(feed["appliedToVehicle"], False)
+        self.assertEqual(feed["suggestions"], [])
 
     def test_reject_missing_token(self):
         request = Request(self.endpoint + "/v1/advisory",

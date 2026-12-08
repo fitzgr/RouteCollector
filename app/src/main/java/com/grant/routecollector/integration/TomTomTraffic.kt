@@ -5,6 +5,11 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.DateTimeParseException
+import java.util.Locale
 
 /** Read-only TomTom traffic flow. Traffic speeds are NOT posted speed limits. */
 object TomTomTraffic {
@@ -32,12 +37,27 @@ object TomTomTraffic {
         return true
     }
 
-    internal fun records(context: Context): String = diagnostics(context).getString("records", "").orEmpty()
+    private val torontoTime = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss z", Locale.CANADA)
+        .withZone(ZoneId.of("America/Toronto"))
+
+    private fun storedRecords(context: Context): String = diagnostics(context).getString("records", "").orEmpty()
+
+    internal fun records(context: Context): String = formatDiagnosticRecords(storedRecords(context))
+
+    internal fun formatDiagnosticRecords(records: String): String =
+        records.split("\n\n").joinToString("\n\n") { record ->
+            val timestamp = record.substringBefore('\n')
+            try {
+                torontoTime.format(Instant.parse(timestamp)) + record.substring(timestamp.length)
+            } catch (_: DateTimeParseException) {
+                record
+            }
+        }
 
     internal fun record(context: Context, driveId: Long, text: String) {
         val prefs = diagnostics(context)
         if (prefs.getLong("drive_id", -1L) != driveId) return
-        val previous = records(context)
+        val previous = storedRecords(context)
         prefs.edit().putString("records", if (previous.isEmpty()) text else "$text\n\n$previous").apply()
     }
     internal fun fetch(apiKey: String, lat: Double, lon: Double): Segment {

@@ -1,0 +1,243 @@
+package com.grant.routecollector.ui
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.SystemClock
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import com.grant.routecollector.integration.DriveBuddyShadowClient
+import com.grant.routecollector.integration.DriveBuddyShadowClient.TelemetrySnapshot
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.text.DateFormat
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+internal val telemetryPilotSignals = listOf(
+    Triple("vEgo", "Vehicle speed", "km/h"),
+    Triple("aEgo", "Acceleration", "m/s²"),
+    Triple("steeringAngleDeg", "Steering angle", "°"),
+)
+
+internal data class TelemetryConsole(
+    val latest: TelemetrySnapshot? = null,
+    val events: List<TelemetrySnapshot> = emptyList(),
+) {
+    fun receive(snapshot: TelemetrySnapshot): TelemetryConsole =
+        copy(latest = snapshot, events = if (events.lastOrNull() == snapshot) events
+        else (events + snapshot).takeLast(120))
+
+    fun renderedEvents(): List<String> {
+        val format = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS z", Locale.CANADA)
+        return events.asReversed().map { snapshot ->
+            val time = format.format(Date(snapshot.capturedAtMs))
+            "$time  " + snapshot.fields.entries.joinToString("  ") { (key, value) -> "$key=$value" }
+        }
+    }
+}
+
+@Composable
+internal fun TelemetryStreamsScreen(endpoint: String, token: String, onClose: () -> Unit) {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val preferences = remember(context) {
+        context.getSharedPreferences("telemetry_stream_display", Context.MODE_PRIVATE)
+    }
+    var enabled by remember(preferences) {
+        mutableStateOf(preferences.getStringSet("enabled_streams", setOf("carState")).orEmpty().toSet())
+    }
+    val configured = (endpoint.startsWith("http://") || endpoint.startsWith("https://")) &&
+        endpoint.endsWith("/v1/advisory") && token.length >= 16
+    val consoles = remember(endpoint, token) { mutableStateMapOf<String, TelemetryConsole>() }
+    val statuses = remember(endpoint, token) { mutableStateMapOf<String, String>() }
+    val catalogue = TelemetryStreamCatalogue
+    var stream by rememberSaveable { mutableStateOf(catalogue.mainStreams.first()) }
+    var showMore by remember { mutableStateOf(false) }
+
+    catalogue.liveStreams.forEach { name ->
+        key(name) {
+            val active = configured && name in enabled
+            LaunchedEffect(endpoint, token, lifecycle, active) {
+                if (!active) return@LaunchedEffect
+                lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    val client = DriveBuddyShadowClient(endpoint, token)
+                    statuses[name] = "Connecting…"
+                    try {
+                        while (true) {
+                            val started = SystemClock.elapsedRealtime()
+                            try {
+                                val snapshot = withContext(Dispatchers.IO) {
+                                    if (name == "carState") {
+                                        client.readTelemetry()?.let { sample ->
+                                            sample.copy(fields = telemetryPilotSignals.mapNotNull { (field) ->
+                                                sample.fields[field]?.takeIf { it.toDoubleOrNull()?.isFinite() == true }
+                                                    ?.let { field to it }
+                                            }.toMap())
+                                        }
+                                    } else client.readControlsTelemetry()
+                                }
+                                val console = consoles[name] ?: TelemetryConsole()
+                                statuses[name] = when {
+                                    snapshot == null -> "Unavailable — no vehicle samples"
+                                    !snapshot.isFresh(System.currentTimeMillis()) -> "Stale"
+                                    snapshot.fields.isEmpty() -> "Unavailable — no matching signals"
+                                    else -> "Live"
+                                }
+                                consoles[name] = if (statuses[name] == "Live" && snapshot != null) {
+                                    console.receive(snapshot)
+                                } else console.copy(latest = null)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                statuses[name] = if (e.message == "HTTP 404" && name != "carState") {
+                                    "Unsupported by this receiver"
+                                } else {
+                                    val reason = e.message?.takeIf { it.matches(Regex("HTTP [0-9]{3}")) }
+                                        ?: e.javaClass.simpleName
+                                    "Disconnected — $reason"
+                                }
+                                consoles[name]?.let { consoles[name] = it.copy(latest = null) }
+                            }
+                            val interval = if (statuses[name] == "Unsupported by this receiver") 5_000L else 500L
+                            delay((interval - (SystemClock.elapsedRealtime() - started)).coerceAtLeast(100L))
+                        }
+                    } finally {
+                        consoles[name]?.let { consoles[name] = it.copy(latest = null) }
+                        statuses.remove(name)
+                    }
+                }
+            }
+        }
+    }
+
+    val mainTab = catalogue.mainStreams.indexOf(stream)
+    val supported = stream in catalogue.liveStreams
+    val active = stream in enabled
+    val console = consoles[stream]
+    val events = remember(console?.events) { console?.renderedEvents().orEmpty() }
+    val fields = catalogue.fieldsFor(stream)
+
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Telemetry Streams", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    TextButton(onClick = onClose) { Text("Close") }
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    ScrollableTabRow(
+                        selectedTabIndex = mainTab.coerceAtLeast(0),
+                        modifier = Modifier.weight(1f),
+                        edgePadding = 0.dp,
+                        indicator = { positions ->
+                            if (mainTab >= 0) {
+                                with(TabRowDefaults) {
+                                    SecondaryIndicator(Modifier.tabIndicatorOffset(positions[mainTab]))
+                                }
+                            }
+                        },
+                    ) {
+                        catalogue.mainStreams.forEach { name ->
+                            Tab(selected = stream == name, onClick = { stream = name }, text = { Text(name) })
+                        }
+                    }
+                    Box {
+                        TextButton(onClick = { showMore = true }) { Text("More") }
+                        DropdownMenu(expanded = showMore, onDismissRequest = { showMore = false }) {
+                            catalogue.moreStreams.forEach { name ->
+                                DropdownMenuItem(text = { Text(name) }, onClick = {
+                                    stream = name
+                                    showMore = false
+                                })
+                            }
+                        }
+                    }
+                }
+                key(stream) {
+                    var showFields by rememberSaveable { mutableStateOf(false) }
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        item {
+                            Text(stream, style = MaterialTheme.typography.headlineSmall)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Enable stream", Modifier.weight(1f))
+                                Switch(checked = active, onCheckedChange = { checked ->
+                                    enabled = if (checked) enabled + stream else enabled - stream
+                                    preferences.edit().putStringSet("enabled_streams", enabled).apply()
+                                })
+                            }
+                            Text(when {
+                                !supported -> "Unsupported — this stream has no Drive Buddy bridge mapping"
+                                !active -> "Disabled"
+                                !configured -> "Disconnected — configure receiver URL and token"
+                                else -> statuses[stream] ?: "Connecting…"
+                            })
+                            Text("Read-only · shadow only", style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (stream == "carState") {
+                            items(telemetryPilotSignals) { (field, label, unit) ->
+                                val raw = console?.latest?.fields?.get(field)?.toDoubleOrNull().takeIf { active }
+                                val value = when {
+                                    raw == null -> "Unavailable"
+                                    field == "vEgo" -> "%.1f %s".format(Locale.CANADA, raw * 3.6, unit)
+                                    else -> "%.2f %s".format(Locale.CANADA, raw, unit)
+                                }
+                                Text("$label ($field)", style = MaterialTheme.typography.labelLarge)
+                                Text(value, style = MaterialTheme.typography.bodyLarge)
+                            }
+                            if (active) console?.latest?.let { latest ->
+                                item {
+                                    val time = DateFormat.getTimeInstance().format(Date(latest.capturedAtMs))
+                                    Text("Sample: $time", style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                        if (fields.isNotEmpty()) {
+                            item {
+                                TextButton(onClick = { showFields = !showFields }) {
+                                    Text(if (showFields) "Hide field catalogue" else "Show field catalogue")
+                                }
+                                if (showFields) {
+                                    Text("${catalogue.schemaVersion} catalogue · availability shown above")
+                                    Text(fields.joinToString(", "), style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                        item {
+                            HorizontalDivider()
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Incoming console", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                                TextButton(enabled = events.isNotEmpty(), onClick = {
+                                    val clipboard = context.getSystemService(ClipboardManager::class.java)
+                                    clipboard.setPrimaryClip(ClipData.newPlainText(stream, events.joinToString("\n")))
+                                }) { Text("Copy console") }
+                            }
+                            if (events.isEmpty()) Text("No samples received")
+                        }
+                        items(events) { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    }
+                }
+            }
+        }
+    }
+}

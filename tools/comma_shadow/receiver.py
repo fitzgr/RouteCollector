@@ -9,6 +9,7 @@ steering, panda or vehicle control interfaces.
 import argparse
 import hmac
 import json
+import math
 import os
 import threading
 import time
@@ -55,7 +56,40 @@ def validate(payload, now_ms=None):
     }
 
 
-def make_handler(token, log_path, blindspot_provider=None):
+TELEMETRY_ROUTES = {
+    "/v1/telemetry": ("carState", "drivebuddy.telemetry.car_state.v1"),
+    "/v1/telemetry/controlsState": ("controlsState", "drivebuddy.telemetry.controls_state.v1"),
+}
+
+
+def telemetry_response(stream, schema, sample, now_ms):
+    response = {
+        "schema": schema,
+        "mode": "shadow_only",
+        "appliedToVehicle": False,
+        "source": "unavailable",
+        "available": False,
+        "capturedAtMs": None,
+        "signals": {},
+    }
+    if sample is None:
+        return response
+    stamp, values = sample
+    if type(stamp) is not int or stamp <= 0 or abs(now_ms - stamp) > 2500:
+        return response
+    if stream == "carState":
+        fields = ("vEgo", "aEgo", "steeringAngleDeg")
+        valid = all(type(values.get(name)) in (int, float) and math.isfinite(values[name]) for name in fields)
+    else:
+        fields = ("enabled", "active")
+        valid = all(type(values.get(name)) is bool for name in fields)
+    if valid:
+        response.update(source=f"openpilot.{stream}", available=True, capturedAtMs=stamp,
+                        signals={name: values[name] for name in fields})
+    return response
+
+
+def make_handler(token, log_path, blindspot_provider=None, telemetry_provider=None):
     lock = threading.Lock()
     last_message = {"record": None}
 
@@ -65,10 +99,14 @@ def make_handler(token, log_path, blindspot_provider=None):
             return bool(token) and hmac.compare_digest(supplied, token)
 
         def do_GET(self):
-            if self.path not in ("/v1/status", "/v1/blindspots"):
+            if self.path not in ("/v1/status", "/v1/blindspots") and self.path not in TELEMETRY_ROUTES:
                 return self.respond(404, {"error": "unknown path", "appliedToVehicle": False})
             if not self.authorized():
                 return self.respond(401, {"error": "unauthorized", "appliedToVehicle": False})
+            if self.path in TELEMETRY_ROUTES:
+                stream, schema = TELEMETRY_ROUTES[self.path]
+                sample = telemetry_provider(stream) if telemetry_provider is not None else None
+                return self.respond(200, telemetry_response(stream, schema, sample, int(time.time() * 1000)))
             if self.path == "/v1/blindspots":
                 snapshot = blindspot_provider() if blindspot_provider is not None else None
                 if not snapshot or not snapshot.get("available"):
@@ -166,6 +204,8 @@ def main():
     parser.add_argument("--log", default="shadow-advisories.jsonl")
     parser.add_argument("--comma-carstate", action="store_true",
                         help="Read carState from installed openpilot, read-only; off by default")
+    parser.add_argument("--comma-controls-state", action="store_true",
+                        help="Read controlsState enabled/active flags, read-only; off by default")
     args = parser.parse_args()
     token = os.environ.get("DRIVEBUDDY_SHADOW_TOKEN", "")
     if len(token) < 16:
@@ -175,8 +215,16 @@ def main():
         from comma_carstate_reader import CommaCarStateReader
         reader = CommaCarStateReader()
         reader.start()
+    telemetry = None
+    streams = [name for name, enabled in (("carState", args.comma_carstate),
+               ("controlsState", args.comma_controls_state)) if enabled]
+    if streams:
+        from comma_telemetry_reader import CommaTelemetryReader
+        telemetry = CommaTelemetryReader(streams)
+        telemetry.start()
     server = ThreadingHTTPServer(
-        (args.host, args.port), make_handler(token, args.log, reader.snapshot if reader else None)
+        (args.host, args.port), make_handler(token, args.log, reader.snapshot if reader else None,
+                                           telemetry.snapshot if telemetry else None)
     )
     print(f"SHADOW ONLY: http://{args.host}:{args.port}/v1/advisory", flush=True)
     print("No cruise, CAN, acceleration, braking or steering functions", flush=True)
@@ -188,6 +236,8 @@ def main():
         server.server_close()
         if reader:
             reader.stop()
+        if telemetry:
+            telemetry.stop()
 
 
 if __name__ == "__main__":

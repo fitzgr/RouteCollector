@@ -30,9 +30,14 @@ class DriveBuddyShadowClient(private val endpointUrl: String, private val token:
         fun isFresh(nowMs: Long): Boolean = capturedAtMs in (nowMs - 2500L)..(nowMs + 2500L)
     }
 
-    fun readTelemetry(): TelemetrySnapshot? {
+    fun readTelemetry(): TelemetrySnapshot? = parseTelemetry(readTelemetryBody("/v1/telemetry"))
+
+    internal fun readControlsTelemetry(): TelemetrySnapshot? =
+        parseControlsTelemetry(readTelemetryBody("/v1/telemetry/controlsState"))
+
+    private fun readTelemetryBody(path: String): String {
         require(endpointUrl.endsWith("/v1/advisory"))
-        val connection = URL(endpointUrl.removeSuffix("/v1/advisory") + "/v1/telemetry")
+        val connection = URL(endpointUrl.removeSuffix("/v1/advisory") + path)
             .openConnection() as HttpURLConnection
         try {
             connection.requestMethod = "GET"
@@ -56,10 +61,25 @@ class DriveBuddyShadowClient(private val endpointUrl: String, private val token:
                 check(count <= limit) { "Telemetry response too large" }
                 String(chars, 0, count)
             }
-            return parseTelemetry(body)
+            return body
         } finally {
             connection.disconnect()
         }
+    }
+
+    internal fun parseControlsTelemetry(body: String): TelemetrySnapshot? {
+        val payload = JSONObject(body)
+        require(payload.optString("schema") == "drivebuddy.telemetry.controls_state.v1")
+        require(payload.optString("mode") == "shadow_only" && payload.opt("appliedToVehicle") == false)
+        if (payload.get("available") == false) return null
+        require(payload.get("available") == true && payload.optString("source") == "openpilot.controlsState")
+        val timestamp = payload.get("capturedAtMs")
+        require(timestamp is Number && timestamp.toLong() > 0 && timestamp.toDouble() == timestamp.toLong().toDouble())
+        val signals = payload.getJSONObject("signals")
+        val enabled = signals.get("enabled")
+        val active = signals.get("active")
+        require(enabled is Boolean && active is Boolean)
+        return TelemetrySnapshot(timestamp.toLong(), mapOf("enabled" to enabled.toString(), "active" to active.toString()))
     }
 
     internal fun parseTelemetry(body: String): TelemetrySnapshot? {

@@ -10,7 +10,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from receiver import make_handler, validate
+from receiver import make_handler, telemetry_response, validate
 
 
 class ValidationTests(unittest.TestCase):
@@ -73,13 +73,30 @@ class ValidationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate({**self.payload, "driveId": ""}, self.now)
 
+    def test_telemetry_rejects_stale_and_invalid_signals(self):
+        schema = "drivebuddy.telemetry.car_state.v1"
+        values = {"vEgo": 0.0, "aEgo": -0.2, "steeringAngleDeg": 0.0, "ignored": "value"}
+        response = telemetry_response("carState", schema, (self.now, values), self.now)
+        self.assertTrue(response["available"])
+        self.assertFalse(response["appliedToVehicle"])
+        self.assertEqual(response["signals"], {k: values[k] for k in values if k != "ignored"})
+        for sample in ((self.now - 2501, values), (self.now, {**values, "vEgo": float("nan")}),
+                       (self.now, {**values, "vEgo": False})):
+            with self.subTest(sample=sample):
+                rejected = telemetry_response("carState", schema, sample, self.now)
+                self.assertFalse(rejected["available"])
+                self.assertEqual(rejected["signals"], {})
+
 
 class HTTPReceiverTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.log_path = str(Path(self.temp.name) / "shadow.jsonl")
         self.token = "test-token-at-least-16-chars"
-        self.http = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.token, self.log_path))
+        self.samples = {}
+        self.http = ThreadingHTTPServer(
+            ("127.0.0.1", 0), make_handler(self.token, self.log_path, telemetry_provider=self.samples.get)
+        )
         self.thread = threading.Thread(target=self.http.serve_forever, daemon=True)
         self.thread.start()
         self.endpoint = f"http://127.0.0.1:{self.http.server_address[1]}"
@@ -125,6 +142,30 @@ class HTTPReceiverTests(unittest.TestCase):
             urlopen(request, timeout=3)
         self.assertEqual(error.exception.code, 401)
         self.assertFalse(Path(self.log_path).exists())
+
+    def test_telemetry_routes_are_authenticated_read_only_and_allowlisted(self):
+        prefix = self.endpoint + "/v1/telemetry"
+        headers = {"X-DriveBuddy-Token": self.token}
+        paths = (prefix, prefix + "/controlsState")
+        for path in paths:
+            with self.assertRaises(HTTPError) as error:
+                urlopen(path, timeout=3)
+            self.assertEqual(error.exception.code, 401)
+            with urlopen(Request(path, headers=headers), timeout=3) as response:
+                self.assertFalse(json.load(response)["available"])
+            with self.assertRaises(HTTPError) as error:
+                urlopen(Request(path, headers=headers, method="POST"), timeout=3)
+            self.assertEqual(error.exception.code, 404)
+
+        self.samples["controlsState"] = (int(time.time() * 1000), {"enabled": True, "active": False})
+        with urlopen(Request(paths[1], headers=headers), timeout=3) as response:
+            payload = json.load(response)
+        self.assertEqual(payload["signals"], {"enabled": True, "active": False})
+        self.assertEqual(payload["mode"], "shadow_only")
+        self.assertFalse(payload["appliedToVehicle"])
+        with self.assertRaises(HTTPError) as error:
+            urlopen(Request(prefix + "/radarState", headers=headers), timeout=3)
+        self.assertEqual(error.exception.code, 404)
 
 
 if __name__ == "__main__":

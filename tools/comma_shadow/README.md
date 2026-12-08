@@ -71,3 +71,37 @@ also accepts scalar readings at the top level. For example:
 Receivers can return {"available":false} when readings are unavailable. Older
 receivers may return HTTP 404. The app reports these conditions and backs off
 automatically. Snapshots outside a 2.5-second freshness window are marked stale.
+
+### Telemetry Streams
+
+**Settings → Telemetry Streams** restores the openpilot v0.9.7 catalogue,
+including the services under **More**. Android remembers each switch locally.
+Only `carState` starts enabled. Enabled, mapped tabs collect while this screen
+is open in the foreground, even when another tab is selected. Each console
+holds the latest 120 distinct snapshots in memory and copies newest-first.
+Polling samples the latest message about twice per second, so intermediate
+openpilot events can be missed.
+
+The existing `GET /v1/telemetry` contract still supplies the three pilot
+values. The checked-in receiver can now supply it directly with
+`--comma-carstate`. Its console shows the original `vEgo` (m/s),
+`aEgo` (m/s²), and `steeringAngleDeg` (degrees). The speed card still
+displays km/h. Existing working receivers can keep serving the same route.
+
+For `controlsState`, the checked-in receiver supports an opt-in
+`--comma-controls-state` reader. A deployment must expose authenticated
+`GET /v1/telemetry/controlsState` with schema
+`drivebuddy.telemetry.controls_state.v1`, `mode: "shadow_only"`,
+`appliedToVehicle: false`, and, when available, `source: "openpilot.controlsState"`,
+`available: true`, Unix-millisecond `capturedAtMs` and boolean `signals.enabled`
+and `signals.active` from the
+[openpilot v0.9.7 schema](https://github.com/commaai/openpilot/blob/v0.9.7/cereal/log.capnp#L652-L658).
+A disabled reader, missing publisher, invalid sample
+or stale sample returns `available: false`. HTTP 404 indicates an older
+receiver without this route. The Android switch only controls polling.
+
+Every other catalogue service needs an explicit subscription and an
+allowlisted, versioned bridge mapping for the deployed Comma fork. Confirm
+service presence, field types, validity and units before exposing it. In
+particular, radar, navigation and localization publishers can vary by build
+and vehicle. The Android catalogue makes no requests for unmapped services.

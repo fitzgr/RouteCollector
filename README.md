@@ -311,6 +311,7 @@ The current Comma telemetry v1 payload has no engine or ignition reading. To ena
 
 ### Version history
 
+- Settings adds **Telemetry Streams**, a read-only catalogue with six main tabs and a More menu for the remaining [openpilot v0.9.7 services](https://github.com/commaai/openpilot/blob/v0.9.7/cereal/services.py). Safety field visibility is saved on the device. Streams show **Unverified** and field values stay unavailable until a live source is integrated.
 - Comma configuration adds authenticated +1 and -1 km/h cruise preview tests with acknowledgements and errors.
 - Speed displays prefer fresh Comma carState data and label the CAR or GPS source.
 - The map supports review of bridge-provided camera sign suggestions while stopped, including confirmation, correction and dismissal. Camera detector deployment and validation on Comma are pending. See the [Comma display protocol](tools/comma_shadow/README.md#android-display-protocol).

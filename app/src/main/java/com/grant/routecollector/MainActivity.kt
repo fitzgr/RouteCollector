@@ -24,6 +24,8 @@ import com.grant.routecollector.ui.CruisePreviewControls
 import com.grant.routecollector.integration.DriveBuddyUpdater
 import com.grant.routecollector.integration.ReceiverBackoff
 import com.grant.routecollector.ui.LiveVehicleTelemetryScreen
+import com.grant.routecollector.ui.TelemetryStreamsScreen
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -492,6 +494,10 @@ private fun RouteCollectorScreen() {
     val shadowRightBlindspot by TrackingState.shadowRightBlindspot.collectAsStateWithLifecycle()
     val shadowBlindspotStatus by TrackingState.shadowBlindspotStatus.collectAsStateWithLifecycle()
     var showTelemetry by remember { mutableStateOf(false) }
+    var showTelemetryStreams by rememberSaveable { mutableStateOf(false) }
+    if (showTelemetryStreams) {
+        TelemetryStreamsScreen { showTelemetryStreams = false }
+    }
     if (showTelemetry) {
         LiveVehicleTelemetryScreen(shadowEndpoint.trim(), shadowToken) { showTelemetry = false }
     }
@@ -1195,6 +1201,9 @@ private fun RouteCollectorScreen() {
                             style = MaterialTheme.typography.bodySmall
                         )
 
+                        OutlinedButton(onClick = { showTelemetryStreams = true }) {
+                            Text("Telemetry Streams")
+                        }
                         if (BuildConfig.DEBUG) {
                             HorizontalDivider()
                             Text("Comma bridge — SHADOW TEST ONLY", style = MaterialTheme.typography.labelLarge)

@@ -37,10 +37,14 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.delay
+import java.io.IOException
+import com.grant.routecollector.integration.ReceiverBackoff
 import java.util.Locale
 import kotlin.math.abs
 
@@ -271,34 +275,46 @@ class DriveTrackingService : Service(), TextToSpeech.OnInitListener, SensorEvent
                 TrackingState.shadowSettingsRevision
             ) { id, speed, collected, revision ->
                 ShadowSnapshot(id, speed, collected, revision)
-            }.debounce(300L).distinctUntilChanged().collect { snapshot ->
+            }.debounce(300L).distinctUntilChanged().collectLatest { snapshot ->
                 val prefs = getSharedPreferences("drivebuddy_shadow", MODE_PRIVATE)
                 if (!prefs.getBoolean("enabled", false)) {
                     TrackingState.shadowStatus.value = "Off"
-                    return@collect
+                    return@collectLatest
                 }
                 if (snapshot.driveId == null || snapshot.speed == null || !snapshot.collected) {
                     TrackingState.shadowStatus.value = "On: waiting for a captured speed-zone marker"
-                    return@collect
+                    return@collectLatest
                 }
                 val endpoint = prefs.getString("endpoint", "")?.trim().orEmpty()
                 val token = prefs.getString("token", "").orEmpty()
                 if (!(endpoint.startsWith("http://") || endpoint.startsWith("https://")) ||
                     token.length < 16 || snapshot.speed !in 20..130) {
                     TrackingState.shadowStatus.value = "Invalid receiver settings or speed"
-                    return@collect
+                    return@collectLatest
                 }
-                val result = runCatching {
-                    DriveBuddyShadowClient(endpoint, token).send(
-                        postedSpeedKph = snapshot.speed,
-                        collected = snapshot.collected,
-                        driveId = snapshot.driveId,
-                    )
-                }
-                TrackingState.shadowStatus.value = when {
-                    result.getOrNull() == true -> "Delivered posted ${snapshot.speed} → suggested ${snapshot.speed + DriveBuddyShadowClient.SPEED_OFFSET_KPH} km/h (shadow only)"
-                    result.isFailure -> "Shadow receiver unavailable: ${result.exceptionOrNull()?.javaClass?.simpleName ?: "network error"}"
-                    else -> "Shadow receiver rejected advisory"
+                val backoff = ReceiverBackoff(500L)
+                while (kotlinx.coroutines.currentCoroutineContext().isActive) {
+                    val delivered = try {
+                        DriveBuddyShadowClient(endpoint, token).send(
+                            postedSpeedKph = snapshot.speed,
+                            collected = snapshot.collected,
+                            driveId = snapshot.driveId,
+                        )
+                    } catch (e: IOException) {
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                        TrackingState.shadowStatus.value = "Shadow receiver unavailable: ${e.javaClass.simpleName}. Retrying…"
+                        delay(backoff.nextDelay(false))
+                        continue
+                    } catch (e: org.json.JSONException) {
+                        false
+                    }
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    TrackingState.shadowStatus.value = if (delivered) {
+                        "Delivered posted ${snapshot.speed} → suggested ${snapshot.speed + DriveBuddyShadowClient.SPEED_OFFSET_KPH} km/h (shadow only)"
+                    } else {
+                        "Shadow receiver rejected advisory"
+                    }
+                    break
                 }
             }
         }
@@ -312,7 +328,7 @@ class DriveTrackingService : Service(), TextToSpeech.OnInitListener, SensorEvent
      */
     private fun startBlindspotTelemetryReadOnly() {
         scope.launch {
-            while (kotlinx.coroutines.currentCoroutineContext().isActive) {
+            TrackingState.shadowSettingsRevision.collectLatest {
                 val prefs = getSharedPreferences("drivebuddy_shadow", MODE_PRIVATE)
                 val enabled = prefs.getBoolean("blindspot_enabled", false)
                 val endpoint = prefs.getString("endpoint", "")?.trim().orEmpty()
@@ -326,17 +342,20 @@ class DriveTrackingService : Service(), TextToSpeech.OnInitListener, SensorEvent
                     TrackingState.shadowRightBlindspot.value = null
                     TrackingState.shadowBlindspotStatus.value =
                         if (enabled) "Signal unavailable — receiver not configured" else "Off"
-                } else {
-                    val snapshot = runCatching {
-                        DriveBuddyShadowClient(endpoint, token).readBlindspots()
-                    }.getOrNull()
+                    return@collectLatest
+                }
+                val client = DriveBuddyShadowClient(endpoint, token)
+                val backoff = ReceiverBackoff(500L)
+                while (kotlinx.coroutines.currentCoroutineContext().isActive) {
+                    val snapshot = runCatching { client.readBlindspots() }.getOrNull()
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
                     TrackingState.shadowLeftBlindspot.value = snapshot?.leftOccupied
                     TrackingState.shadowRightBlindspot.value = snapshot?.rightOccupied
                     TrackingState.shadowBlindspotStatus.value =
                         if (snapshot == null) "Signal unavailable — Comma data missing or stale"
                         else "Receiving Comma blind-spot telemetry"
+                    delay(backoff.nextDelay(snapshot != null))
                 }
-                kotlinx.coroutines.delay(500L)
             }
         }
     }

@@ -1,5 +1,6 @@
 package com.grant.routecollector.integration
 
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import org.json.JSONObject
@@ -12,6 +13,7 @@ class DriveBuddyShadowClient(private val endpointUrl: String, private val token:
     companion object {
         // User-requested *display-only* preference. This may exceed posted limits.
         const val SPEED_OFFSET_KPH = 8
+        private val telemetryMetadata = setOf("available", "capturedAtMs", "schema", "mode", "source", "appliedToVehicle")
     }
 
     init {
@@ -23,6 +25,59 @@ class DriveBuddyShadowClient(private val endpointUrl: String, private val token:
         val leftOccupied: Boolean,
         val rightOccupied: Boolean,
     )
+
+    data class TelemetrySnapshot(val capturedAtMs: Long, val fields: Map<String, String>) {
+        fun isFresh(nowMs: Long): Boolean = capturedAtMs in (nowMs - 2500L)..(nowMs + 2500L)
+    }
+
+    fun readTelemetry(): TelemetrySnapshot? {
+        require(endpointUrl.endsWith("/v1/advisory"))
+        val connection = URL(endpointUrl.removeSuffix("/v1/advisory") + "/v1/telemetry")
+            .openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = "GET"
+            connection.instanceFollowRedirects = false
+            connection.useCaches = false
+            connection.connectTimeout = 1500
+            connection.readTimeout = 1500
+            connection.setRequestProperty("X-DriveBuddy-Token", token)
+            connection.setRequestProperty("Accept", "application/json")
+            val status = connection.responseCode
+            if (status != 200) error("HTTP $status")
+            val limit = 16 * 1024
+            val body = connection.inputStream.bufferedReader().use { reader ->
+                val chars = CharArray(limit + 1)
+                var count = 0
+                while (count <= limit) {
+                    val read = reader.read(chars, count, chars.size - count)
+                    if (read < 0) break
+                    count += read
+                }
+                check(count <= limit) { "Telemetry response too large" }
+                String(chars, 0, count)
+            }
+            return parseTelemetry(body)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    internal fun parseTelemetry(body: String): TelemetrySnapshot? {
+        val payload = JSONObject(body)
+        if (payload.opt("available") == false) return null
+        val timestamp = payload.getLong("capturedAtMs")
+        require(timestamp > 0)
+        val fields = payload.optJSONObject("signals") ?: payload
+        val readings = fields.keys().asSequence().sorted().mapNotNull { key ->
+            if (fields === payload && key in telemetryMetadata) return@mapNotNull null
+            val value = fields.opt(key)
+            if (value is Number || value is String || value is Boolean) {
+                key.take(80) to value.toString().take(160)
+            } else null
+        }.take(32).toMap()
+        require(readings.isNotEmpty()) { "Telemetry contains no signals" }
+        return TelemetrySnapshot(timestamp, readings)
+    }
 
     /**
      * GETs an authenticated read-only snapshot from the Comma receiver.
@@ -113,7 +168,9 @@ class DriveBuddyShadowClient(private val endpointUrl: String, private val token:
             connection.setRequestProperty("Content-Type", "application/json")
             connection.setRequestProperty("X-DriveBuddy-Token", token)
             connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            if (connection.responseCode != 200) return false
+            val status = connection.responseCode
+            if (status in 500..599) throw IOException("HTTP $status")
+            if (status != 200) return false
             val response = connection.inputStream.bufferedReader().use { it.readText() }
             val ack = JSONObject(response)
             return ack.optBoolean("accepted", false) &&

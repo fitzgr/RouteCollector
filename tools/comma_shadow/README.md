@@ -50,3 +50,24 @@ For Android → development laptop testing on a **trusted Wi-Fi LAN only**, bind
 4. Any eventual openpilot control architecture needs a separate design, safety review, and controlled test process. The current code has no such path. Never test unvalidated autonomous acceleration or braking on public roads.
 
 GPS/OSM road speeds may be wrong, stale or directionally mismatched. A speed advance sign is not a new effective limit. There is no evidence from this prototype that the **Toyota factory cruise set-speed** can be changed electronically; openpilot commanding longitudinal motion is a distinct capability.
+
+### Live Vehicle Telemetry
+
+In the Android debug build, open **Settings → Live Vehicle Telemetry** after
+entering the Comma receiver advisory URL and token. The screen makes read-only
+requests while it is open and the app is in the foreground. It samples twice
+per second when the receiver is responding, retains up to 120 snapshots in
+memory, and supports pausing and filtering by signal name or value.
+
+Android sends GET /v1/telemetry on the configured receiver with the existing
+X-DriveBuddy-Token header. A compatible receiver returns a JSON object with
+capturedAtMs (Unix milliseconds) and scalar readings under signals. The app
+also accepts scalar readings at the top level. For example:
+
+```json
+{"available":true,"capturedAtMs":1796659200000,"signals":{"speedKph":42,"leftBlindspot":false}}
+```
+
+Receivers can return {"available":false} when readings are unavailable. Older
+receivers may return HTTP 404. The app reports these conditions and backs off
+automatically. Snapshots outside a 2.5-second freshness window are marked stale.

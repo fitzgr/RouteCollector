@@ -21,11 +21,12 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.net.Uri
 import androidx.core.content.FileProvider
-import java.net.HttpURLConnection
-import java.net.URL
-import org.json.JSONObject
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import com.grant.routecollector.integration.DriveBuddyUpdater
+import com.grant.routecollector.integration.ReceiverBackoff
+import com.grant.routecollector.ui.LiveVehicleTelemetryScreen
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -333,74 +334,86 @@ private fun RouteCollectorScreen() {
     val updatePrefs = remember { context.getSharedPreferences("routecollector_updates", android.content.Context.MODE_PRIVATE) }
     var dismissedUpdateBuild by remember { mutableIntStateOf(updatePrefs.getInt("dismissed_update_build", -1)) }
     var latestBuildCode by remember { mutableIntStateOf(-1) }
+    var actionsStatus by remember { mutableStateOf<String?>(null) }
     val checkLatestUpdate: suspend () -> Unit = {
-        updateBusy = true
-        updateCheckCount += 1
-        updateStatus = "Comparing installed version with GitHub…"
-        try {
-            var keepMonitoring = true
-            while (keepMonitoring && (showSettings || updateCheckCount == 1)) {
-                val manifestUrl = "https://github.com/fitzgr/RouteCollector/releases/download/latest-debug/update.json?check=" + System.currentTimeMillis()
-                val manifestConnection = (URL(manifestUrl).openConnection() as HttpURLConnection).apply {
-                    instanceFollowRedirects = true; connectTimeout = 8000; readTimeout = 8000
-                    useCaches = false
-                    setRequestProperty("Cache-Control", "no-cache, no-store")
-                }
-                val body = manifestConnection.inputStream.bufferedReader().use { it.readText() }
-                manifestConnection.disconnect()
-                val json = JSONObject(body)
-                val code = json.getInt("versionCode")
-                latestBuildCode = code
-                val name = json.optString("versionName", code.toString())
-                val built = json.optString("buildTime", "")
-                latestBuildLabel = "$name • $built"
-                latestBuildDuration = json.optString("buildDuration", "").takeIf { it.isNotBlank() }
-                latestApkUrl = json.getString("apkUrl")
-                val changes = json.optJSONArray("changes")
-                latestChanges = if (changes != null) buildList {
-                    for (i in 0 until changes.length()) add(changes.optString(i))
-                }.filter { it.isNotBlank() } else emptyList()
-                updateReady = code > BuildConfig.VERSION_CODE
-                updateWebUrl = null
+        if (!updateBusy) {
+            updateBusy = true
+            updateCheckCount += 1
+            updateStatus = "Comparing installed version with GitHub…"
+            actionsStatus = null
+            try {
+                do {
+                    val manifest = DriveBuddyUpdater.manifest()
+                    latestBuildCode = manifest.code
+                    latestBuildLabel = listOf(manifest.name, manifest.built).filter { it.isNotBlank() }.joinToString(" • ")
+                    latestBuildDuration = manifest.duration
+                    latestApkUrl = manifest.apkUrl
+                    latestChanges = manifest.changes
+                    updateReady = manifest.code > BuildConfig.VERSION_CODE
+                    updateWebUrl = null
+                    updateStatus = manifest.comparison(BuildConfig.VERSION_CODE)
+                    updateLastCheckedAt = System.currentTimeMillis()
+                    if (updateReady) {
+                        actionsStatus = null
+                        showUpdateDialog = dismissedUpdateBuild != manifest.code
+                        break
+                    }
 
-                if (updateReady) {
-                    updateStatus = "New GitHub build available: $name (build $code)"
-                    if (dismissedUpdateBuild != code) showUpdateDialog = true
-                    keepMonitoring = false
-                } else {
-                    updateStatus = "Installed build ${BuildConfig.VERSION_CODE} is in sync with GitHub build $code. Checking Actions…"
-                    val actionsUrl = "https://api.github.com/repos/fitzgr/RouteCollector/actions/runs?branch=feature/google-maps-overlay&per_page=10&check=" + System.currentTimeMillis()
-                    val actionsConnection = (URL(actionsUrl).openConnection() as HttpURLConnection).apply {
-                        instanceFollowRedirects = true; connectTimeout = 8000; readTimeout = 8000
-                        useCaches = false
-                        setRequestProperty("Accept", "application/vnd.github+json")
-                        setRequestProperty("Cache-Control", "no-cache, no-store")
+                    val activeBuilds = try {
+                        DriveBuddyUpdater.activeBuilds()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        actionsStatus = "Actions status unavailable: ${DriveBuddyUpdater.errorDescription(e)}"
+                        break
                     }
-                    val actionsBody = actionsConnection.inputStream.bufferedReader().use { it.readText() }
-                    actionsConnection.disconnect()
-                    val runs = JSONObject(actionsBody).getJSONArray("workflow_runs")
-                    var activeCount = 0
-                    for (i in 0 until runs.length()) {
-                        val run = runs.getJSONObject(i)
-                        if (run.optString("event") == "push" && run.optString("status") != "completed") activeCount += 1
-                    }
-                    if (activeCount > 0) {
-                        updateStatus = "GitHub Actions building ($activeCount active). Monitoring…"
-                        delay(10_000)
+                    actionsStatus = if (activeBuilds > 0) {
+                        "GitHub Actions building ($activeBuilds active). Monitoring…"
                     } else {
-                        updateStatus = "In sync — installed build ${BuildConfig.VERSION_CODE} matches latest GitHub build $code. No build running."
-                        keepMonitoring = false
+                        "No Android builds running."
                     }
-                }
+                    if (activeBuilds == 0) break
+                    delay(10_000)
+                } while (showSettings || updateCheckCount == 1)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                updateReady = false
+                latestApkUrl = null
+                latestBuildLabel = null
+                latestBuildDuration = null
+                latestChanges = emptyList()
+                actionsStatus = null
+                updateStatus = "Update manifest check failed: ${DriveBuddyUpdater.errorDescription(e)}"
+                updateWebUrl = DriveBuddyUpdater.RELEASE_PAGE
+                updateLastCheckedAt = System.currentTimeMillis()
+            } finally {
+                updateBusy = false
             }
-        } catch (_: Exception) {
-            updateReady = false
-            latestApkUrl = null
-            updateStatus = "Could not complete GitHub update check"
-            updateWebUrl = "https://github.com/fitzgr/RouteCollector/releases/tag/latest-debug"
         }
-        updateLastCheckedAt = System.currentTimeMillis()
-        updateBusy = false
+    }
+    val installUpdate: () -> Unit = {
+        val apkUrl = latestApkUrl
+        if (updateReady && apkUrl != null && !updateBusy) scope.launch {
+            updateBusy = true
+            updateStatus = "Downloading…"
+            try {
+                val apk = DriveBuddyUpdater.download(apkUrl, context.cacheDir)
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apk)
+                context.startActivity(Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                })
+                updateStatus = "Installer opened"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                updateStatus = "Download or install failed: ${DriveBuddyUpdater.errorDescription(e)}"
+                updateWebUrl = DriveBuddyUpdater.RELEASE_PAGE
+            } finally {
+                updateBusy = false
+            }
+        }
     }
     LaunchedEffect(Unit) {
         delay(1200)
@@ -429,30 +442,7 @@ private fun RouteCollectorScreen() {
             confirmButton = {
                 TextButton(onClick = {
                     showUpdateDialog = false
-                    val apkUrl = latestApkUrl
-                    if (apkUrl != null && !updateBusy) scope.launch {
-                        updateBusy = true
-                        updateStatus = "Downloading..."
-                        try {
-                            val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-                            val apk = File(dir, "routecollector-update.apk")
-                            val connection = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
-                                instanceFollowRedirects = true; connectTimeout = 10000; readTimeout = 30000
-                            }
-                            connection.inputStream.use { input -> apk.outputStream().use { output -> input.copyTo(output) } }
-                            connection.disconnect()
-                            val uri: Uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apk)
-                            context.startActivity(Intent(Intent.ACTION_VIEW).apply {
-                                setDataAndType(uri, "application/vnd.android.package-archive")
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                            })
-                            updateStatus = "Installer opened"
-                        } catch (_: Exception) {
-                            updateStatus = "Download failed - use the latest-debug release"
-                            updateWebUrl = "https://github.com/fitzgr/RouteCollector/releases/tag/latest-debug"
-                        }
-                        updateBusy = false
-                    }
+                    installUpdate()
                 }) { Text("Update") }
             },
             dismissButton = {
@@ -484,27 +474,37 @@ private fun RouteCollectorScreen() {
     val shadowLeftBlindspot by TrackingState.shadowLeftBlindspot.collectAsStateWithLifecycle()
     val shadowRightBlindspot by TrackingState.shadowRightBlindspot.collectAsStateWithLifecycle()
     val shadowBlindspotStatus by TrackingState.shadowBlindspotStatus.collectAsStateWithLifecycle()
+    var showTelemetry by remember { mutableStateOf(false) }
+    if (showTelemetry) {
+        LiveVehicleTelemetryScreen(shadowEndpoint.trim(), shadowToken) { showTelemetry = false }
+    }
     var consoleEnabled by remember { mutableStateOf(false) }
     var consoleStatus by remember { mutableStateOf("Off") }
     var consoleLines by remember { mutableStateOf<List<String>>(emptyList()) }
     LaunchedEffect(consoleEnabled, shadowEndpoint, shadowToken) {
         if (!consoleEnabled) return@LaunchedEffect
+        val backoff = ReceiverBackoff(2000L)
         while (true) {
-            try {
+            val connected = try {
                 val lines = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     DriveBuddyShadowClient(shadowEndpoint.trim(), shadowToken).readConsole()
                 }
                 consoleLines = lines
                 consoleStatus = "Connected (receiver advisory log)"
+                true
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 consoleStatus = "Unavailable: ${e.javaClass.simpleName}"
                 consoleLines = emptyList()
+                false
             }
-            kotlinx.coroutines.delay(2000)
+            delay(backoff.nextDelay(connected))
         }
     }
-    val shadowConfigValid = (shadowEndpoint.startsWith("https://") || shadowEndpoint.startsWith("http://")) &&
-        shadowToken.length >= 16 && shadowEndpoint.contains("/v1/advisory")
+    val receiverUrl = shadowEndpoint.trim()
+    val shadowConfigValid = (receiverUrl.startsWith("https://") || receiverUrl.startsWith("http://")) &&
+        shadowToken.length >= 16 && receiverUrl.endsWith("/v1/advisory")
     var visualAlerts by remember { mutableStateOf(prefs.getBoolean("visual_alerts_enabled", true)) }
     var cameraWarning by remember { mutableIntStateOf(prefs.getInt("red_light_camera_warning_metres", 200)) }
     var toleranceSpeed by remember { mutableIntStateOf(60) }
@@ -1336,6 +1336,9 @@ private fun RouteCollectorScreen() {
                             ) { Text("Test connection (no car control)") }
                             Text("Bridge status: $shadowStatus", style = MaterialTheme.typography.bodySmall)
                             HorizontalDivider()
+                            OutlinedButton(onClick = { showTelemetry = true }) {
+                                Text("Live Vehicle Telemetry")
+                            }
                             Text("Comma receiver console (read-only)", style = MaterialTheme.typography.labelLarge)
                             Text("Shows the last 30 receiver advisory log entries, not raw CAN or operating-system logs.", style = MaterialTheme.typography.bodySmall)
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -1375,6 +1378,7 @@ private fun RouteCollectorScreen() {
                             latestChanges.take(5).forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
                         }
                         Text("Update: $updateStatus", style = MaterialTheme.typography.bodySmall)
+                        actionsStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                         Text("Update channel: latest-debug (separate from test prereleases)", style = MaterialTheme.typography.bodySmall)
                         var updateCopyFeedback by remember { mutableStateOf(false) }
                         OutlinedButton(onClick = {
@@ -1392,7 +1396,7 @@ private fun RouteCollectorScreen() {
                                 appendLine("Update available: $updateReady")
                                 appendLine("Update status: $updateStatus")
                                 appendLine("Last checked: $checked (check #$updateCheckCount)")
-                                appendLine("Build in progress: $updateBusy")
+                                actionsStatus?.let { appendLine(it) }
                                 appendLine("Release page: ${updateWebUrl ?: "https://github.com/fitzgr/RouteCollector/releases/tag/latest-debug"}")
                                 appendLine("Changes:")
                                 if (latestChanges.isEmpty()) appendLine("  None reported")
@@ -1416,22 +1420,9 @@ private fun RouteCollectorScreen() {
                             Button(onClick = {
                                 if (!updateBusy) scope.launch { checkLatestUpdate() }
                             }, enabled = !updateBusy) { Text(if (updateBusy) "Checking..." else "Check now") }
-                            Button(onClick = {
-                                val apkUrl = latestApkUrl
-                                if (apkUrl != null && !updateBusy) scope.launch {
-                                    updateBusy = true; updateStatus = "Downloading..."
-                                    try {
-                                        val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-                                        val apk = File(dir, "routecollector-update.apk")
-                                        val connection = (URL(apkUrl).openConnection() as HttpURLConnection).apply { instanceFollowRedirects = true; connectTimeout = 10000; readTimeout = 30000 }
-                                        connection.inputStream.use { input -> apk.outputStream().use { output -> input.copyTo(output) } }; connection.disconnect()
-                                        val uri: Uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apk)
-                                        context.startActivity(Intent(Intent.ACTION_VIEW).apply { setDataAndType(uri, "application/vnd.android.package-archive"); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK) })
-                                        updateStatus = "Installer opened"
-                                    } catch (_: Exception) { updateStatus = "Download failed - GitHub sign-in may be required" }
-                                    updateBusy = false
-                                }
-                            }, enabled = updateReady && latestApkUrl != null && !updateBusy) { Text("Update") }
+                            Button(onClick = installUpdate, enabled = updateReady && !updateBusy) {
+                                Text("Update")
+                            }
                             updateWebUrl?.let { url ->
                                 Button(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }) { Text("Open latest build") }
                             }

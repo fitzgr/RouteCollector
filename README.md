@@ -11,8 +11,7 @@ The app is deliberately separate from the navigation engine: Google Maps can rem
 Current functionality includes:
 
 - Foreground GPS drive recording with latitude, longitude, timestamp, accuracy, speed and travel bearing.
-- Manual **Start / Stop** plus automatic driving start after sustained valid driving fixes.
-- Automatic stop after driving has been established and there has been about **10 continuous minutes with no meaningful position movement**.
+- Manual **Start / Stop** and configurable engine-based route collection. Current Comma telemetry leaves engine-based collection dormant.
 - A compact collector UI plus floating overlay intended to coexist with Google Maps.\n- Picture-in-Picture (PiP) mode during active drives, keeping compact speed, recording status and braking feedback visible when Route Collector is backgrounded.
 - Live **Posted / Collected / Actual** speed information.
 - OpenStreetMap road-speed lookup when a collected speed fact is not active.
@@ -38,7 +37,7 @@ Current functionality includes:
 
 ## Driving workflow
 
-1. Start Route Collector, or allow its driving detection to start a drive after sustained valid movement.
+1. Open Route Collector and tap **Start**. With a supported vehicle signal, opening Drive Buddy before ignition also allows automatic start.
 2. Keep Route Collector visible or use its floating collector while Google Maps provides navigation.
 3. Route Collector records the drive in the background.
 4. Tap a marker control when a real road fact is encountered.
@@ -302,19 +301,17 @@ The service also maintains current travel bearing. GPS-provided bearing is prefe
 
 Direction is used by features such as speed facts, deer boundaries and passing zones.
 
-## Automatic start
+## Engine-based route collection
 
-When Route Collector is not already recording and location permission is available, sustained accurate driving fixes at driving speed can automatically start a drive.
+**Settings → Engine-based route collection** is on by default and shows the signal status. This version replaces GPS motion and stationary-time automation. Manual **Start / Stop** and engine-based actions share the recording service, Room storage, and automatic backup.
 
-This avoids requiring a manual Start every time.
+Auto-start requires Drive Buddy in the foreground with precise location permission and a fresh observed off-to-on transition. The first on reading establishes a baseline. During an active trip, monitoring continues in the background. An observed on-to-off transition requires at least five seconds of fresh, advancing off readings before the app saves and stops the trip. Missing, stale, or disconnected telemetry cancels a pending stop. Speed is independent of the switch.
 
-## Automatic stop
+The current Comma telemetry v1 payload has no engine or ignition reading. To enable automation, extend the authenticated, read-only `GET /v1/telemetry` response with a JSON boolean at `signals.engineRunning`, `available: true`, and an integer `capturedAtMs` in Unix milliseconds from the actual observation. Use `true` for a vehicle-confirmed running or ignition/READY state and `false` for a confirmed shutdown. Omit the signal when its state is unknown. The publisher must keep the receiver reachable after ignition-off and publish newly sampled readings roughly once per second through the five-second stop window. A vehicle-validated ignition/READY input or a read-only OBD/CAN source with equivalent semantics and post-shutdown availability can provide this signal. For vehicles with automatic stop-start or hybrids, the input needs to track the ignition/READY cycle through temporary engine pauses.
 
-Auto-stop is deliberately **position based**, not simply “speed is low.”
+### Version history
 
-After real driving has been confirmed, Route Collector watches for meaningful GPS position movement. Approximately **10 continuous minutes without meaningful movement** can end the drive.
-
-Meaningful movement clears the pending stationary timer. A live GPS speed above the stationary range also prevents a contradictory “no movement” countdown from being shown.
+- Engine route collection replaces GPS-based session automation, adds a default-on setting and live status, and waits for a supported vehicle signal.
 
 ---
 

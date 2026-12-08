@@ -19,6 +19,7 @@ data class DriverAlert(
 
 object TrackingState {
     val activeDriveId = MutableStateFlow<Long?>(null)
+    val driveTransitionPending = MutableStateFlow(false)
     val latestLat = MutableStateFlow<Double?>(null)
     val latestLon = MutableStateFlow<Double?>(null)
     val latestSpeedKph = MutableStateFlow<Float?>(null)
@@ -28,7 +29,6 @@ object TrackingState {
     val activeZoneKinds = MutableStateFlow<Set<String>>(emptySet())
     val activeRoadAlerts = MutableStateFlow<Set<String>>(emptySet())
     val overSpeedActive = MutableStateFlow(false)
-    val walkingAutoStopSeconds = MutableStateFlow<Int?>(null)
     val driverAlert = MutableStateFlow<DriverAlert?>(null)
     val recentZones = MutableStateFlow<List<RecentZone>>(emptyList())
     val hardBrakeActive = MutableStateFlow(false)

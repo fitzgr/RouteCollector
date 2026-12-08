@@ -26,7 +26,11 @@ class DriveBuddyShadowClient(private val endpointUrl: String, private val token:
         val rightOccupied: Boolean,
     )
 
-    data class TelemetrySnapshot(val capturedAtMs: Long, val fields: Map<String, String>) {
+    data class TelemetrySnapshot(
+        val capturedAtMs: Long,
+        val fields: Map<String, String>,
+        val engineRunning: Boolean? = null,
+    ) {
         fun isFresh(nowMs: Long): Boolean = capturedAtMs in (nowMs - 2500L)..(nowMs + 2500L)
     }
 
@@ -76,7 +80,11 @@ class DriveBuddyShadowClient(private val endpointUrl: String, private val token:
             } else null
         }.take(32).toMap()
         require(readings.isNotEmpty()) { "Telemetry contains no signals" }
-        return TelemetrySnapshot(timestamp, readings)
+        val engineRunning = if (payload.opt("available") == true &&
+            payload.opt("capturedAtMs").let { it is Int || it is Long }) {
+            payload.optJSONObject("signals")?.opt("engineRunning") as? Boolean
+        } else null
+        return TelemetrySnapshot(timestamp, readings, engineRunning)
     }
 
     /**

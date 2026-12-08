@@ -10,14 +10,8 @@ import android.os.Bundle
 import android.app.PictureInPictureParams
 import android.content.res.Configuration
 import android.util.Rational
-import android.os.Looper
 import android.location.Location
 import android.location.Geocoder
-import android.hardware.Sensor
-import android.hardware.SensorEvent
-import android.hardware.SensorEventListener
-import android.hardware.SensorManager
-import android.os.SystemClock
 import android.provider.Settings
 import android.net.Uri
 import androidx.core.content.FileProvider
@@ -58,11 +52,6 @@ import androidx.compose.ui.graphics.Color
 import android.media.AudioManager
 import android.media.ToneGenerator
 import com.grant.routecollector.map.IntersectionSnapper
-import com.google.android.gms.location.LocationCallback
-import com.google.android.gms.location.LocationRequest
-import com.google.android.gms.location.LocationResult
-import com.google.android.gms.location.LocationServices
-import com.google.android.gms.location.Priority
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import androidx.compose.ui.platform.LocalContext
@@ -74,6 +63,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.grant.routecollector.data.*
 import com.grant.routecollector.service.CollectorOverlayService
+import com.grant.routecollector.service.DriveSessionCommands
 import com.grant.routecollector.service.DriveTrackingService
 import com.grant.routecollector.service.RouteMarkerMapOverlayService
 import com.grant.routecollector.ui.RouteMap
@@ -105,6 +95,16 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent { MaterialTheme { if (pipMode) RouteCollectorPipScreen() else RouteCollectorScreen() } }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        (application as RouteCollectorApp).engineRouteMonitor.activityResumed.value = true
+    }
+
+    override fun onPause() {
+        (application as RouteCollectorApp).engineRouteMonitor.activityResumed.value = false
+        super.onPause()
     }
 
     private fun enterDrivingPictureInPicture() {
@@ -318,8 +318,6 @@ private fun RouteCollectorScreen() {
     val collectedSpeed by TrackingState.currentSpeedIsCollected.collectAsStateWithLifecycle()
     var showSettings by remember { mutableStateOf(false) }
     var driveSummary by remember { mutableStateOf<DriveSummary?>(null) }
-    var autoStartArmed by remember { mutableStateOf(true) }
-    var autoStartInProgress by remember { mutableStateOf(false) }
     var updateStatus by remember { mutableStateOf("Not checked") }
     var updateWebUrl by remember { mutableStateOf<String?>(null) }
     var latestBuildLabel by remember { mutableStateOf<String?>(null) }
@@ -502,6 +500,10 @@ private fun RouteCollectorScreen() {
             delay(backoff.nextDelay(connected))
         }
     }
+    val engineMonitor = remember { (context.applicationContext as RouteCollectorApp).engineRouteMonitor }
+    val engineAutoEnabled by engineMonitor.enabled.collectAsStateWithLifecycle()
+    val engineAutoStatus by engineMonitor.status.collectAsStateWithLifecycle()
+    val driveTransitionPending by TrackingState.driveTransitionPending.collectAsStateWithLifecycle()
     val receiverUrl = shadowEndpoint.trim()
     val shadowConfigValid = (receiverUrl.startsWith("https://") || receiverUrl.startsWith("http://")) &&
         shadowToken.length >= 16 && receiverUrl.endsWith("/v1/advisory")
@@ -516,7 +518,6 @@ private fun RouteCollectorScreen() {
     val activeZones by TrackingState.activeZoneKinds.collectAsStateWithLifecycle()
     val activeRoadAlerts by TrackingState.activeRoadAlerts.collectAsStateWithLifecycle()
     val overSpeedActive by TrackingState.overSpeedActive.collectAsStateWithLifecycle()
-    val walkingCountdown by TrackingState.walkingAutoStopSeconds.collectAsStateWithLifecycle()
     val driverAlert by TrackingState.driverAlert.collectAsStateWithLifecycle()
     val recentZones by TrackingState.recentZones.collectAsStateWithLifecycle()
     val hardBrakeActive by TrackingState.hardBrakeActive.collectAsStateWithLifecycle()
@@ -571,59 +572,6 @@ private fun RouteCollectorScreen() {
             )
         }
         TrackingState.completedDriveId.value = null
-    }
-
-    DisposableEffect(activeDriveId, autoStartArmed) {
-        if (activeDriveId != null || !autoStartArmed ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-            onDispose { }
-        } else {
-            val fused = LocationServices.getFusedLocationProviderClient(context)
-            val sensors = context.getSystemService(android.content.Context.SENSOR_SERVICE) as SensorManager
-            var lastMotionAt = 0L
-            var speedSince = 0L
-            val sensorListener = object : SensorEventListener {
-                override fun onSensorChanged(event: SensorEvent) {
-                    if (event.sensor.type != Sensor.TYPE_LINEAR_ACCELERATION) return
-                    val magnitude = kotlin.math.sqrt(event.values[0] * event.values[0] + event.values[1] * event.values[1] + event.values[2] * event.values[2])
-                    if (magnitude >= 0.5f) lastMotionAt = SystemClock.elapsedRealtime()
-                }
-                override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
-            }
-            sensors.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)?.let { sensors.registerListener(sensorListener, it, SensorManager.SENSOR_DELAY_NORMAL) }
-            val autoCallback = object : LocationCallback() {
-                override fun onLocationResult(result: LocationResult) {
-                    if (autoStartInProgress || TrackingState.activeDriveId.value != null) return
-                    val loc = result.lastLocation ?: return
-                    val speedKph = if (loc.hasSpeed()) loc.speed * 3.6f else 0f
-                    val now = SystemClock.elapsedRealtime()
-                    val motionRecent = now - lastMotionAt <= 8_000L
-                    if (speedKph >= 10f && motionRecent) {
-                        if (speedSince == 0L) speedSince = now
-                        if (now - speedSince >= 4_000L) {
-                            autoStartInProgress = true
-                            scope.launch {
-                                val id = dao.insertDrive(DriveEntity(startedAt = System.currentTimeMillis(), title = "Auto-detected drive"))
-                                dao.pruneOldDrives(10)
-                                selectedHistoryDriveId = null
-                                ContextCompat.startForegroundService(context, Intent(context, DriveTrackingService::class.java).apply {
-                                    action = DriveTrackingService.ACTION_START
-                                    putExtra(DriveTrackingService.EXTRA_DRIVE_ID, id)
-                                })
-                                TrackingState.postDriverAlert("Drive detected — recording started", kind = "auto_start")
-                                autoStartInProgress = false
-                            }
-                        }
-                    } else speedSince = 0L
-                }
-            }
-            val request = LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 3_000L).setMinUpdateIntervalMillis(2_000L).build()
-            fused.requestLocationUpdates(request, autoCallback, Looper.getMainLooper())
-            onDispose {
-                fused.removeLocationUpdates(autoCallback)
-                sensors.unregisterListener(sensorListener)
-            }
-        }
     }
 
     driveSummary?.let { summary ->
@@ -955,18 +903,13 @@ private fun RouteCollectorScreen() {
                         Text("Drive Buddy", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                         Text(BuildConfig.GIT_COMMIT_SHORT, style = MaterialTheme.typography.labelSmall)
                         Button(onClick = {
-                            if (activeDriveId == null) scope.launch {
-                                autoStartArmed = true
-                                val id = dao.insertDrive(DriveEntity(startedAt = System.currentTimeMillis()))
-                                dao.pruneOldDrives(10); selectedHistoryDriveId = null
-                                ContextCompat.startForegroundService(context, Intent(context, DriveTrackingService::class.java).apply { action = DriveTrackingService.ACTION_START; putExtra(DriveTrackingService.EXTRA_DRIVE_ID, id) })
+                            val currentDriveId = activeDriveId
+                            if (currentDriveId == null) {
+                                if (DriveSessionCommands.start(context)) selectedHistoryDriveId = null
                             } else {
-                                autoStartArmed = false
-                                context.startService(Intent(context, DriveTrackingService::class.java).apply { action = DriveTrackingService.ACTION_STOP })
-                                TrackingState.postDriverAlert("Drive saved", kind = "drive_saved")
-                                context.stopService(Intent(context, CollectorOverlayService::class.java)); context.stopService(Intent(context, RouteMarkerMapOverlayService::class.java))
+                                DriveSessionCommands.stop(context, currentDriveId)
                             }
-                        }, modifier = Modifier.height(34.dp), colors = ButtonDefaults.buttonColors(containerColor = if (activeDriveId == null) Color(0xFFDDEEDD) else Color(0xFFF4C7C3), contentColor = Color(0xFF263238)), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text(if (activeDriveId == null) "▶ Start" else "■ Stop", style = MaterialTheme.typography.bodySmall) }
+                        }, enabled = !driveTransitionPending, modifier = Modifier.height(34.dp), colors = ButtonDefaults.buttonColors(containerColor = if (activeDriveId == null) Color(0xFFDDEEDD) else Color(0xFFF4C7C3), contentColor = Color(0xFF263238)), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text(if (activeDriveId == null) "▶ Start" else "■ Stop", style = MaterialTheme.typography.bodySmall) }
                         Button(onClick = { showHistory = true }, modifier = Modifier.height(34.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE0E0E0), contentColor = Color(0xFF37474F)), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("History", style = MaterialTheme.typography.bodySmall) }
                         TextButton(onClick = { showSettings = !showSettings }, modifier = Modifier.height(34.dp), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) { Text("⚙") }
                     }
@@ -993,7 +936,6 @@ private fun RouteCollectorScreen() {
                             Text("↶ Undo", style = MaterialTheme.typography.bodySmall)
                         }
                     }
-                    walkingCountdown?.let { Text("No GPS movement • auto-stop in ${it}s", style = MaterialTheme.typography.bodySmall, color = Color(0xFFB26A00)) }
                     if (activeDriveId != null) {
                         Text(
                             if (hardBrakeActive) "⚠ HARD BRAKE  %.2f g".format(Locale.CANADA, hardBrakeG) else "Braking monitor • $hardBrakeCount event" + if (hardBrakeCount == 1) "" else "s",
@@ -1194,6 +1136,16 @@ private fun RouteCollectorScreen() {
                     if (showSettings) {
                         Column(Modifier.fillMaxWidth().heightIn(max = 380.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Settings", style = MaterialTheme.typography.labelMedium)
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Engine-based route collection", Modifier.weight(1f))
+                            Switch(checked = engineAutoEnabled, onCheckedChange = engineMonitor::setEnabled)
+                        }
+                        Text(engineAutoStatus, style = MaterialTheme.typography.bodySmall)
+                        HorizontalDivider()
                         HorizontalDivider()
                         Text("TomTom live traffic flow (read-only)", style = MaterialTheme.typography.labelLarge)
                         Text("Traffic speed is not a posted speed limit. Queries run at most once per minute during a recorded drive; no cruise control changes.", style = MaterialTheme.typography.bodySmall)

@@ -31,7 +31,11 @@ import com.grant.routecollector.integration.DriveBuddyShadowClient
 import com.grant.routecollector.integration.TomTomTraffic
 import com.grant.routecollector.data.*
 import com.grant.routecollector.map.RoadSpeedResolver
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -65,10 +69,6 @@ class DriveTrackingService : Service(), TextToSpeech.OnInitListener, SensorEvent
         private const val PREF_CAMERA_WARNING_METRES = "red_light_camera_warning_metres"
         private const val PREF_SPEED_TOLERANCE_PREFIX = "speed_tolerance_"
         private const val NO_DRIVING_SPEED_KPH = 5f
-        private const val DRIVING_CONFIRMED_SPEED_KPH = 15f
-        private const val AUTO_END_NO_MOVEMENT_MILLIS = 10 * 60 * 1000L
-        private const val AUTO_END_MOVEMENT_METRES = 25f
-        private const val AUTO_END_MAX_ACCURACY_METRES = 25f
         private const val SAME_DIRECTION_TOLERANCE_DEGREES = 50f
         private const val REVERSE_DIRECTION_MIN_DEGREES = 120f
         private const val OSM_SPEED_RETRY_MILLIS = 30_000L
@@ -85,6 +85,8 @@ class DriveTrackingService : Service(), TextToSpeech.OnInitListener, SensorEvent
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val writes = CoroutineScope(SupervisorJob(scope.coroutineContext[Job]) + Dispatchers.IO)
+    private var transitioning = false
     private lateinit var client: FusedLocationProviderClient
     private lateinit var audioManager: AudioManager
     private lateinit var sensorManager: SensorManager
@@ -107,9 +109,6 @@ class DriveTrackingService : Service(), TextToSpeech.OnInitListener, SensorEvent
     private var overSpeedAlertActive = false
     private var overSpeedSinceElapsedRealtime: Long? = null
     private val activeDeerPairIds = mutableSetOf<String>()
-    private var noMovementSinceElapsedRealtime: Long? = null
-    private var noMovementAnchor: Location? = null
-    private var drivingWasConfirmed = false
     private var previousLocationForBearing: Location? = null
     private var currentTravelBearing: Float? = null
     private var lastOsmSpeedAttemptElapsedRealtime = 0L
@@ -166,8 +165,11 @@ class DriveTrackingService : Service(), TextToSpeech.OnInitListener, SensorEvent
                 val actualSpeedKph = if (location.hasSpeed()) location.speed * 3.6f else null
                 pollTomTom(location)
                 updateBrakingFromGps(location)
-                TrackingState.latestSpeedKph.value = actualSpeedKph; updateTravelBearing(location, actualSpeedKph); clearSafetyZonesAfterTurn(); clearCollectedSpeedAfterTurn(location); bootstrapPostedSpeedFromOsm(location); checkOverSpeedThreshold(actualSpeedKph); if (checkNoMovementAutoEnd(location, actualSpeedKph)) return
-                scope.launch { dao.insertPoint(TrackPointEntity(driveId = id, timestamp = location.time, latitude = location.latitude, longitude = location.longitude, accuracyMetres = location.accuracy, speedMps = if (location.hasSpeed()) location.speed else null)); announceNearbyRoadFacts(location) }
+                TrackingState.latestSpeedKph.value = actualSpeedKph; updateTravelBearing(location, actualSpeedKph); clearSafetyZonesAfterTurn(); clearCollectedSpeedAfterTurn(location); bootstrapPostedSpeedFromOsm(location); checkOverSpeedThreshold(actualSpeedKph)
+                writes.launch {
+                    dao.insertPoint(TrackPointEntity(driveId = id, timestamp = location.time, latitude = location.latitude, longitude = location.longitude, accuracyMetres = location.accuracy, speedMps = if (location.hasSpeed()) location.speed else null))
+                    scope.launch { announceNearbyRoadFacts(location) }
+                }
             }
         }
     }
@@ -231,7 +233,7 @@ class DriveTrackingService : Service(), TextToSpeech.OnInitListener, SensorEvent
         TrackingState.hardBrakeCount.value += 1
         TrackingState.postDriverAlert("Hard braking " + "%.2f".format(Locale.CANADA, measuredG) + " g", kind = "hard_brake")
         mainHandler.postDelayed({ TrackingState.hardBrakeActive.value = false }, 1_800L)
-        scope.launch {
+        writes.launch {
             val note = "Hard brake; g=" + "%.3f".format(Locale.CANADA, measuredG) +
                 "; gpsG=" + "%.3f".format(Locale.CANADA, latestGpsDecelG) +
                 "; sensorG=" + "%.3f".format(Locale.CANADA, sensorG) +
@@ -244,20 +246,55 @@ class DriveTrackingService : Service(), TextToSpeech.OnInitListener, SensorEvent
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_START -> {
-                driveId = intent.getLongExtra(EXTRA_DRIVE_ID, -1L).takeIf { it > 0 }
-                driveId?.let {
-                    warnedReductionMarkerIds.clear(); announcedMarkerIds.clear(); warnedCameraMarkerIds.clear(); verifiedCameraMarkerIds.clear(); camerasCurrentlyInRange.clear(); passiveReverseMarkerIds.clear(); previousMarkerDistances.clear(); markerBearingCache.clear()
-                    previousLocationForBearing = null; currentTravelBearing = null; currentSpeedLimit = null; previousSpeedMps = null; previousSpeedTimeMillis = null; latestGpsDecelG = 0f; lastHardBrakeElapsedRealtime = 0L; overSpeedAlertActive = false; overSpeedSinceElapsedRealtime = null; activeDeerPairIds.clear(); noMovementSinceElapsedRealtime = null; noMovementAnchor = null; drivingWasConfirmed = false; lastOsmSpeedAttemptElapsedRealtime = 0L; osmSpeedLookupInFlight = false; speedZoneManuallyCleared = false; lastSpeedRoadBearing = null; resolvedRoadName = null; collectedSpeedRoadName = null
-                    TrackingState.recentZones.value = emptyList(); TrackingState.walkingAutoStopSeconds.value = null; TrackingState.hardBrakeActive.value = false; TrackingState.hardBrakeG.value = 0f; TrackingState.hardBrakeCount.value = 0; TrackingState.completedDriveId.value = null; TrackingState.currentPostedSpeed.value = null; TrackingState.currentSpeedIsCollected.value = false; TrackingState.latestSpeedKph.value = null; TrackingState.latestBearingDegrees.value = null; TrackingState.activeZoneKinds.value = emptySet(); TrackingState.currentSpeedIsCollected.value = false; TrackingState.activeDriveId.value = it
-                    startForeground(NOTIFICATION_ID, buildNotification()); beginUpdates()
-                }
-            }
+            ACTION_START -> startTracking()
             ACTION_CLEAR_SPEED_ZONE -> clearSpeedZone()
             ACTION_SPEAK -> intent.getStringExtra(EXTRA_SPEAK_TEXT)?.takeIf { it.isNotBlank() }?.let { speak(it) }
-            ACTION_STOP -> stopTracking()
+            ACTION_STOP -> {
+                val id = driveId
+                if (id != null && id == intent.getLongExtra(EXTRA_DRIVE_ID, -1L)) {
+                    stopTracking(id)
+                } else if (!transitioning) {
+                    TrackingState.driveTransitionPending.value = false
+                }
+            }
         }
         return START_NOT_STICKY
+    }
+
+    private fun startTracking() {
+        if (transitioning || driveId != null) return
+        transitioning = true
+        scope.launch(Dispatchers.Main.immediate) {
+            try {
+                check(DriveSessionCommands.hasLocationPermission(this@DriveTrackingService))
+                startForeground(NOTIFICATION_ID, buildNotification())
+                val id = dao.insertDrive(DriveEntity(startedAt = System.currentTimeMillis()))
+                driveId = id
+                warnedReductionMarkerIds.clear(); announcedMarkerIds.clear(); warnedCameraMarkerIds.clear(); verifiedCameraMarkerIds.clear(); camerasCurrentlyInRange.clear(); passiveReverseMarkerIds.clear(); previousMarkerDistances.clear(); markerBearingCache.clear()
+                previousLocationForBearing = null; currentTravelBearing = null; currentSpeedLimit = null; previousSpeedMps = null; previousSpeedTimeMillis = null; latestGpsDecelG = 0f; lastHardBrakeElapsedRealtime = 0L; overSpeedAlertActive = false; overSpeedSinceElapsedRealtime = null; activeDeerPairIds.clear(); lastOsmSpeedAttemptElapsedRealtime = 0L; osmSpeedLookupInFlight = false; speedZoneManuallyCleared = false; lastSpeedRoadBearing = null; resolvedRoadName = null; collectedSpeedRoadName = null
+                TrackingState.recentZones.value = emptyList(); TrackingState.hardBrakeActive.value = false; TrackingState.hardBrakeG.value = 0f; TrackingState.hardBrakeCount.value = 0; TrackingState.completedDriveId.value = null; TrackingState.currentPostedSpeed.value = null; TrackingState.currentSpeedIsCollected.value = false; TrackingState.latestSpeedKph.value = null; TrackingState.latestBearingDegrees.value = null; TrackingState.activeZoneKinds.value = emptySet(); TrackingState.currentSpeedIsCollected.value = false; TrackingState.activeDriveId.value = id
+                beginUpdates()
+                writes.launch {
+                    runCatching { dao.pruneOldDrives(10) }
+                        .onFailure { Log.e("DriveSession", "Could not prune old drives", it) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("DriveSession", "Could not start recording", e)
+                TrackingState.postDriverAlert("Could not start recording")
+                if (driveId == null) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                } else {
+                    transitioning = false
+                    stopTracking(checkNotNull(driveId))
+                    return@launch
+                }
+            }
+            transitioning = false
+            TrackingState.driveTransitionPending.value = false
+        }
     }
 
     /**
@@ -415,52 +452,6 @@ class DriveTrackingService : Service(), TextToSpeech.OnInitListener, SensorEvent
         val lat = TrackingState.latestLat.value
         val lon = TrackingState.latestLon.value
         if (lat != null && lon != null) bootstrapPostedSpeedFromOsm(Location("speed-refresh").apply { latitude = lat; longitude = lon })
-    }
-
-    private fun checkNoMovementAutoEnd(location: Location, actualSpeedKph: Float?): Boolean {
-        if (actualSpeedKph != null && actualSpeedKph >= DRIVING_CONFIRMED_SPEED_KPH) drivingWasConfirmed = true
-        if (!drivingWasConfirmed || !location.hasAccuracy() || location.accuracy > AUTO_END_MAX_ACCURACY_METRES) {
-            noMovementSinceElapsedRealtime = null
-            noMovementAnchor = null
-            TrackingState.walkingAutoStopSeconds.value = null
-            return false
-        }
-
-        // A positive GPS speed is direct evidence that the vehicle is moving. Do not show
-        // the stationary countdown while speed is non-zero; continually move the anchor
-        // forward so the 10-minute timer can only begin after the vehicle actually stops.
-        if (actualSpeedKph != null && actualSpeedKph > 2f) {
-            noMovementAnchor = Location(location)
-            noMovementSinceElapsedRealtime = null
-            TrackingState.walkingAutoStopSeconds.value = null
-            return false
-        }
-
-        val anchor = noMovementAnchor
-        if (anchor == null) {
-            noMovementAnchor = Location(location)
-            noMovementSinceElapsedRealtime = SystemClock.elapsedRealtime()
-            TrackingState.walkingAutoStopSeconds.value = (AUTO_END_NO_MOVEMENT_MILLIS / 1000L).toInt()
-            return false
-        }
-
-        if (anchor.distanceTo(location) >= AUTO_END_MOVEMENT_METRES) {
-            noMovementAnchor = Location(location)
-            noMovementSinceElapsedRealtime = null
-            TrackingState.walkingAutoStopSeconds.value = null
-            return false
-        }
-
-        val since = noMovementSinceElapsedRealtime ?: SystemClock.elapsedRealtime().also { noMovementSinceElapsedRealtime = it }
-        val elapsed = SystemClock.elapsedRealtime() - since
-        val remaining = ((AUTO_END_NO_MOVEMENT_MILLIS - elapsed).coerceAtLeast(0L) + 999L) / 1000L
-        TrackingState.walkingAutoStopSeconds.value = remaining.toInt()
-        if (elapsed < AUTO_END_NO_MOVEMENT_MILLIS) return false
-
-        TrackingState.walkingAutoStopSeconds.value = null
-        speak("Driving mode automatically stopped. Drive saved.")
-        stopTracking()
-        return true
     }
 
     private fun defaultTolerance(speed: Int): Int = if (speed >= 100) 9 else 8
@@ -664,7 +655,7 @@ class DriveTrackingService : Service(), TextToSpeech.OnInitListener, SensorEvent
                 exited.forEach { zone ->
                     val kind = if (zone == "community") "community_safety_zone_end" else "senior_safety_zone_end"
                     val label = if (zone == "community") "Community safety zone end" else "Senior safety zone end"
-                    scope.launch { dao.insertMarker(MarkerEntity(driveId = id, timestamp = System.currentTimeMillis(), latitude = lat, longitude = lon, kind = kind, note = "$label; automatic turn exit")) }
+                    writes.launch { dao.insertMarker(MarkerEntity(driveId = id, timestamp = System.currentTimeMillis(), latitude = lat, longitude = lon, kind = kind, note = "$label; automatic turn exit")) }
                 }
             }
             exited.forEach { activeZoneEntryBearings.remove(it) }
@@ -734,9 +725,68 @@ class DriveTrackingService : Service(), TextToSpeech.OnInitListener, SensorEvent
             audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY))
         }
     }
-    private fun stopTracking() { client.removeLocationUpdates(callback); val id = driveId; if (id != null) TrackingState.completedDriveId.value = id; if (id != null) scope.launch { dao.getDrive(id)?.let { dao.updateDrive(it.copy(endedAt = System.currentTimeMillis())) }; runCatching { RouteDataExporter.exportToDownloads(this@DriveTrackingService, dao, automatic = true) }.onFailure { Log.e("RouteCollectorBackup", "Automatic route backup failed", it) } }; driveId = null; currentSpeedLimit = null; overSpeedAlertActive = false; noMovementSinceElapsedRealtime = null; noMovementAnchor = null; previousMarkerDistances.clear(); markerBearingCache.clear(); TrackingState.activeDriveId.value = null; TrackingState.currentPostedSpeed.value = null; TrackingState.currentSpeedIsCollected.value = false; TrackingState.latestSpeedKph.value = null; TrackingState.latestBearingDegrees.value = null; TrackingState.activeZoneKinds.value = emptySet(); TrackingState.activeRoadAlerts.value = emptySet(); TrackingState.overSpeedActive.value = false; TrackingState.walkingAutoStopSeconds.value = null; TrackingState.hardBrakeActive.value = false; stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
+    private fun stopTracking(id: Long) {
+        if (transitioning) return
+        transitioning = true
+        TrackingState.driveTransitionPending.value = true
+        val endedAt = System.currentTimeMillis()
+        driveId = null
+        client.removeLocationUpdates(callback)
+
+        scope.launch(Dispatchers.Main.immediate) {
+            try {
+                writes.coroutineContext[Job]?.children?.toList()?.joinAll()
+                val drive = checkNotNull(dao.getDrive(id))
+                check(dao.updateDrive(drive.copy(endedAt = endedAt)) == 1)
+                TrackingState.completedDriveId.value = id
+                TrackingState.postDriverAlert("Drive saved", kind = "drive_saved")
+                withContext(Dispatchers.IO) {
+                    try {
+                        RouteDataExporter.exportToDownloads(this@DriveTrackingService, dao, automatic = true)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.e("RouteCollectorBackup", "Automatic route backup failed", e)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("DriveSession", "Could not finish drive $id", e)
+                TrackingState.postDriverAlert("Could not finish saving the drive")
+            } finally {
+                stopService(Intent(this@DriveTrackingService, CollectorOverlayService::class.java))
+                stopService(Intent(this@DriveTrackingService, RouteMarkerMapOverlayService::class.java))
+                TrackingState.currentPostedSpeed.value = null
+                TrackingState.currentSpeedIsCollected.value = false
+                TrackingState.latestSpeedKph.value = null
+                TrackingState.latestBearingDegrees.value = null
+                TrackingState.activeZoneKinds.value = emptySet()
+                TrackingState.activeRoadAlerts.value = emptySet()
+                TrackingState.overSpeedActive.value = false
+                TrackingState.hardBrakeActive.value = false
+                TrackingState.activeDriveId.value = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                transitioning = false
+                TrackingState.driveTransitionPending.value = false
+            }
+        }
+    }
     private fun createChannel() { getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(CHANNEL_ID, "Drive tracking", NotificationManager.IMPORTANCE_LOW)) }
     private fun buildNotification() = NotificationCompat.Builder(this, CHANNEL_ID).setSmallIcon(android.R.drawable.ic_menu_mylocation).setContentTitle("Route Collector is recording").setContentText("GPS recording and route alerts are active").setOngoing(true).setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).build()
-    override fun onDestroy() { sensorManager.unregisterListener(this); client.removeLocationUpdates(callback); mainHandler.removeCallbacksAndMessages(null); tts?.stop(); tts?.shutdown(); scope.cancel(); super.onDestroy() }
+    override fun onDestroy() {
+        if (transitioning || driveId != null) {
+            TrackingState.activeDriveId.value = null
+            TrackingState.driveTransitionPending.value = false
+        }
+        sensorManager.unregisterListener(this)
+        client.removeLocationUpdates(callback)
+        mainHandler.removeCallbacksAndMessages(null)
+        tts?.stop()
+        tts?.shutdown()
+        scope.cancel()
+        super.onDestroy()
+    }
     override fun onBind(intent: Intent?): IBinder? = null
 }

@@ -100,7 +100,7 @@ class CollectorOverlayService : Service(), TextToSpeech.OnInitListener {
         visualAlertsEnabled = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(PREF_VISUAL_ALERTS, true)
         tts = TextToSpeech(this, this)
         scope.launch { TrackingState.driverAlert.collect { alert -> if (alert != null) mainHandler.post { handleDriverAlert(alert) } } }
-        scope.launch { combine(TrackingState.currentPostedSpeed, TrackingState.latestSpeedKph) { posted, actual -> posted to actual }.collect { (posted, actual) -> mainHandler.post { updateSpeedStatus(posted, actual); refreshActiveZones() } } }
+        scope.launch { combine(TrackingState.currentPostedSpeed, TrackingState.latestSpeedKph, TrackingState.liveSpeed, TrackingState.currentSpeedIsCollected) { posted, actual, _, _ -> posted to actual }.collect { (posted, actual) -> mainHandler.post { updateSpeedStatus(posted, actual); refreshActiveZones() } } }
         scope.launch { TrackingState.activeZoneKinds.collect { mainHandler.post { refreshActiveZones() } } }
         scope.launch { TrackingState.activeRoadAlerts.collect { alerts -> mainHandler.post { refreshCameraFlash("camera" in alerts) } } }
     }
@@ -140,7 +140,7 @@ class CollectorOverlayService : Service(), TextToSpeech.OnInitListener {
         val hide = Button(this).apply { text = "History"; setOnClickListener { acknowledge("Open Route Collector for drive history") } }
         titleRow.addView(title); titleRow.addView(settings); titleRow.addView(hide)
         speedStatusRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        speedStatusView = TextView(this).apply { setTextColor(0xFFFFFFFF.toInt()); textSize = 16f; setPadding(6, 6, 6, 6); text = "Posted --   Actual --"; layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f) }
+        speedStatusView = TextView(this).apply { setTextColor(0xFFFFFFFF.toInt()); textSize = 16f; setPadding(6, 6, 6, 6); text = "Pending   --"; layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f) }
         speedClearButton = Button(this).apply { text = "Clear"; visibility = View.GONE; setOnClickListener { clearSpeedZone() } }
         speedStatusRow?.addView(speedStatusView); speedStatusRow?.addView(speedClearButton)
         activeZonesPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -330,7 +330,7 @@ class CollectorOverlayService : Service(), TextToSpeech.OnInitListener {
     private fun defaultTolerance(speed: Int) = if (speed >= 100) 9 else 8
     private fun getSpeedTolerance(speed: Int) = getSharedPreferences(PREFS, MODE_PRIVATE).getInt("$PREF_SPEED_TOLERANCE_PREFIX$speed", defaultTolerance(speed))
     private fun setSpeedTolerance(speed: Int, tolerance: Int) { getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt("$PREF_SPEED_TOLERANCE_PREFIX$speed", tolerance).apply() }
-    private fun updateSpeedStatus(posted: Int?, actual: Float?) { refreshSpeedMarkerSuggestion(actual); val view = speedStatusView ?: return; val actualRounded = actual?.roundToInt(); val tolerance = posted?.let { getSpeedTolerance(it) }; val warning = posted != null && actualRounded != null && tolerance != null && actualRounded > posted + tolerance; view.text = buildString { if (warning) append("⚠  "); append("${if (TrackingState.currentSpeedIsCollected.value) "Collected" else "Posted"} ${posted ?: "--"}   Actual ${actualRounded ?: "--"}"); if (posted != null && tolerance != null) append("   +$tolerance") }; view.setTextColor(if (warning) 0xFFFFB74D.toInt() else 0xFFFFFFFF.toInt()); speedClearButton?.visibility = if (posted != null) View.VISIBLE else View.GONE }
+    private fun updateSpeedStatus(posted: Int?, actual: Float?) { refreshSpeedMarkerSuggestion(actual); val view = speedStatusView ?: return; val actualRounded = actual?.roundToInt(); val tolerance = posted?.let { getSpeedTolerance(it) }; val warning = posted != null && actualRounded != null && tolerance != null && actualRounded > posted + tolerance; view.text = buildString { if (warning) append("⚠  "); append(posted?.let { "${if (TrackingState.currentSpeedIsCollected.value) "Collected" else "Posted"} $it" } ?: "Pending"); append("   "); append(TrackingState.liveSpeed.value?.label() ?: "--"); if (posted != null && tolerance != null) append("   +$tolerance") }; view.setTextColor(if (warning) 0xFFFFB74D.toInt() else 0xFFFFFFFF.toInt()); speedClearButton?.visibility = if (posted != null) View.VISIBLE else View.GONE }
 
     private fun saveRoadFact(kind: String, note: String, onSaved: () -> Unit = {}) {
         val driveId = TrackingState.activeDriveId.value ?: run { acknowledge("No active drive"); return }; scope.launch { val point = dao.latestPoint(driveId); if (point == null) { launch(Dispatchers.Main) { acknowledge("Waiting for GPS") }; return@launch }; removeOverlappingBoundaryMarkers(kind, point.latitude, point.longitude); dao.insertMarker(MarkerEntity(driveId = driveId, timestamp = System.currentTimeMillis(), latitude = point.latitude, longitude = point.longitude, kind = kind, note = note)); launch(Dispatchers.Main) { onSaved() } }

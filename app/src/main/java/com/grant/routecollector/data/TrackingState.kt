@@ -1,13 +1,21 @@
 package com.grant.routecollector.data
 
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import com.grant.routecollector.integration.LiveSpeed
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+
+internal fun recentZoneSeconds(remainingMs: Long): Int =
+    ((remainingMs.coerceAtLeast(0L) + 999L) / 1_000L).toInt()
 
 data class RecentZone(
     val markerId: Long,
     val kind: String,
     val label: String,
     val pairId: String? = null,
-    val timestamp: Long = System.currentTimeMillis()
+    val keepUntilElapsed: Long
 )
 
 data class DriverAlert(
@@ -18,10 +26,19 @@ data class DriverAlert(
 )
 
 object TrackingState {
+    internal const val RECENT_ZONE_KEEP_MS = 8_000L
+    private val recentZoneHandler by lazy { Handler(Looper.getMainLooper()) }
+    private val keepExpiredZones = Runnable {
+        val now = SystemClock.elapsedRealtime()
+        recentZones.update { zones ->
+            if (zones.firstOrNull()?.keepUntilElapsed?.let { it <= now } == true) emptyList() else zones
+        }
+    }
     val activeDriveId = MutableStateFlow<Long?>(null)
     val latestLat = MutableStateFlow<Double?>(null)
     val latestLon = MutableStateFlow<Double?>(null)
     val latestSpeedKph = MutableStateFlow<Float?>(null)
+    internal val liveSpeed = MutableStateFlow<LiveSpeed?>(null)
     val latestBearingDegrees = MutableStateFlow<Float?>(null)
     val currentPostedSpeed = MutableStateFlow<Int?>(null)
     val currentSpeedIsCollected = MutableStateFlow(false)
@@ -45,14 +62,22 @@ object TrackingState {
     val shadowRightBlindspot = MutableStateFlow<Boolean?>(null)
     val shadowBlindspotStatus = MutableStateFlow("Not connected")
 
+    @Synchronized
     fun rememberZone(markerId: Long, kind: String, label: String, note: String) {
         val pair = Regex("pair=([A-Za-z0-9-]+)").find(note)?.groupValues?.getOrNull(1)
-        val item = RecentZone(markerId = markerId, kind = kind, label = label, pairId = pair)
-        recentZones.value = (listOf(item) + recentZones.value.filterNot { it.markerId == markerId }).take(3)
+        val now = SystemClock.elapsedRealtime()
+        val deadline = now + RECENT_ZONE_KEEP_MS
+        val item = RecentZone(markerId, kind, label, pair, deadline)
+        recentZones.update { zones ->
+            (listOf(item) + zones.filterNot { it.markerId == markerId || it.keepUntilElapsed <= now }
+                .map { it.copy(keepUntilElapsed = deadline) }).take(3)
+        }
+        recentZoneHandler.removeCallbacks(keepExpiredZones)
+        recentZoneHandler.postDelayed(keepExpiredZones, (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
     }
 
     fun dismissRecentZone(markerId: Long) {
-        recentZones.value = recentZones.value.filterNot { it.markerId == markerId }
+        recentZones.update { zones -> zones.filterNot { it.markerId == markerId } }
     }
 
     fun postDriverAlert(text: String, kind: String = "info", markerId: Long? = null) {

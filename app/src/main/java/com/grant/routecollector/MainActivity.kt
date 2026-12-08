@@ -144,6 +144,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun RouteCollectorPipScreen() {
     val speed by TrackingState.latestSpeedKph.collectAsStateWithLifecycle()
+    val liveSpeed by TrackingState.liveSpeed.collectAsStateWithLifecycle()
     val postedSpeed by TrackingState.currentPostedSpeed.collectAsStateWithLifecycle()
     val bearing by TrackingState.latestBearingDegrees.collectAsStateWithLifecycle()
     var recordDotVisible by remember { mutableStateOf(true) }
@@ -200,8 +201,8 @@ private fun RouteCollectorPipScreen() {
                         fontSize = (29 * scale).sp, maxLines = 1)
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(speed?.roundToInt()?.toString() ?: "--", fontSize = (32 * scale).sp, maxLines = 1)
-                    Text("km/h", fontSize = (11 * scale).sp, maxLines = 1)
+                    Text(liveSpeed?.kph?.toInt()?.toString() ?: "--", fontSize = (32 * scale).sp, maxLines = 1)
+                    Text(liveSpeed?.let { "km/h [${it.source}]" } ?: "km/h", fontSize = (11 * scale).sp, maxLines = 1)
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     LiveTravelCompass(lastHeading, Modifier.size((52 * scale).dp))
@@ -316,6 +317,7 @@ private fun RouteCollectorScreen() {
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
     val postedSpeed by TrackingState.currentPostedSpeed.collectAsStateWithLifecycle()
     val actualSpeed by TrackingState.latestSpeedKph.collectAsStateWithLifecycle()
+    val liveSpeed by TrackingState.liveSpeed.collectAsStateWithLifecycle()
     val collectedSpeed by TrackingState.currentSpeedIsCollected.collectAsStateWithLifecycle()
     var showSettings by remember { mutableStateOf(false) }
     var driveSummary by remember { mutableStateOf<DriveSummary?>(null) }
@@ -471,6 +473,22 @@ private fun RouteCollectorScreen() {
     var tomTomEnabled by remember { mutableStateOf(TomTomTraffic.enabled(context)) }
     val tomTomStatus by TrackingState.tomTomStatus.collectAsStateWithLifecycle()
     val tomTomFlow by TrackingState.tomTomFlow.collectAsStateWithLifecycle()
+    var showTomTomDiagnostics by remember { mutableStateOf(false) }
+    if (showTomTomDiagnostics) {
+        val diagnostics = TomTomTraffic.records(context).ifEmpty { "No traffic records for this drive." }
+        AlertDialog(
+            onDismissRequest = { showTomTomDiagnostics = false },
+            title = { Text("TomTom traffic diagnostics") },
+            text = { Text(diagnostics, Modifier.verticalScroll(rememberScrollState())) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("TomTom traffic diagnostics", diagnostics))
+                }) { Text("Copy") }
+            },
+            dismissButton = { TextButton(onClick = { showTomTomDiagnostics = false }) { Text("Close") } }
+        )
+    }
     val shadowStatus by TrackingState.shadowStatus.collectAsStateWithLifecycle()
     val shadowLeftBlindspot by TrackingState.shadowLeftBlindspot.collectAsStateWithLifecycle()
     val shadowRightBlindspot by TrackingState.shadowRightBlindspot.collectAsStateWithLifecycle()
@@ -524,6 +542,20 @@ private fun RouteCollectorScreen() {
     val walkingCountdown by TrackingState.walkingAutoStopSeconds.collectAsStateWithLifecycle()
     val driverAlert by TrackingState.driverAlert.collectAsStateWithLifecycle()
     val recentZones by TrackingState.recentZones.collectAsStateWithLifecycle()
+    val keepUntil = recentZones.firstOrNull()?.keepUntilElapsed
+    val keepSeconds = key(keepUntil) {
+        val initial = keepUntil?.let { recentZoneSeconds(it - SystemClock.elapsedRealtime()) } ?: 0
+        val seconds by produceState(initial) {
+            val deadline = keepUntil ?: return@produceState
+            while (true) {
+                val remaining = deadline - SystemClock.elapsedRealtime()
+                value = recentZoneSeconds(remaining)
+                if (remaining <= 0L) break
+                delay((remaining - 1L) % 1_000L + 1L)
+            }
+        }
+        seconds
+    }
     val hardBrakeActive by TrackingState.hardBrakeActive.collectAsStateWithLifecycle()
     val hardBrakeG by TrackingState.hardBrakeG.collectAsStateWithLifecycle()
     val hardBrakeCount by TrackingState.hardBrakeCount.collectAsStateWithLifecycle()
@@ -977,10 +1009,13 @@ private fun RouteCollectorScreen() {
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            "${if (collectedSpeed) "Collected" else "Posted"} ${postedSpeed?.let { "$it km/h" } ?: "Pending"}   Actual ${actualSpeed?.let { "${it.toInt()} km/h" } ?: "--"}",
+                            "${postedSpeed?.let { "${if (collectedSpeed) "Collected" else "Posted"} $it km/h" } ?: "Pending"}   ${liveSpeed?.label() ?: "--"}",
                             style = MaterialTheme.typography.bodyLarge,
                             modifier = Modifier.weight(1f)
                         )
+                        tomTomFlow?.direction?.takeIf { tomTomEnabled }?.let { direction ->
+                            TextButton(onClick = { showTomTomDiagnostics = true }) { Text(direction) }
+                        }
                         TextButton(onClick = {
                             val driveId = activeDriveId
                             if (driveId != null) scope.launch {
@@ -1223,11 +1258,14 @@ private fun RouteCollectorScreen() {
                                 })
                         }
                         Text("TomTom: $tomTomStatus", style = MaterialTheme.typography.bodySmall)
-                        if (tomTomFlow != null) Text(
-                            "Traffic: ${tomTomFlow!!.currentKph} km/h; free flow: ${tomTomFlow!!.freeFlowKph} km/h" +
-                                if (tomTomFlow!!.closed) " (road closure reported)" else "",
-                            style = MaterialTheme.typography.bodySmall
-                        )
+                        tomTomFlow?.takeIf { tomTomEnabled }?.let { flow ->
+                            TextButton(onClick = { showTomTomDiagnostics = true }) {
+                                Text("Traffic ${flow.currentKph} km/h · Free flow ${flow.freeFlowKph} km/h" +
+                                    flow.direction?.let { " · $it" }.orEmpty() +
+                                    if (flow.closed) " (road closure reported)" else "")
+                            }
+                        }
+                        TextButton(onClick = { showTomTomDiagnostics = true }) { Text("Traffic diagnostics") }
 
                         if (BuildConfig.DEBUG) {
                             HorizontalDivider()
@@ -1494,7 +1532,7 @@ private fun RouteCollectorScreen() {
                                 // Only dismiss the on-screen collection history. All saved road facts,
                                 // live speed context, active zones and current alerts remain unchanged.
                                 TrackingState.recentZones.value = emptyList()
-                            }) { Text("Keep all") }
+                            }) { Text("Keep all (${keepSeconds}s)") }
                         }
                         recentZones.forEach { zone ->
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
@@ -1502,11 +1540,11 @@ private fun RouteCollectorScreen() {
                                 Text(recentLabel, modifier = Modifier.weight(1f), maxLines = 1)
                                 TextButton(onClick = { TrackingState.dismissRecentZone(zone.markerId) }) { Text("Keep") }
                                 TextButton(onClick = {
+                                    TrackingState.dismissRecentZone(zone.markerId)
                                     scope.launch {
                                         val facts = dao.getSpokenRoadFacts()
                                         val targets = if (zone.pairId != null) facts.filter { pairId(it.note) == zone.pairId } else facts.filter { it.id == zone.markerId }
                                         targets.forEach { dao.deleteMarker(it.id) }
-                                        TrackingState.dismissRecentZone(zone.markerId)
                                         when (zone.kind) {
                                             "community", "senior", "passing" -> TrackingState.activeZoneKinds.value = TrackingState.activeZoneKinds.value - zone.kind
                                             "deer" -> TrackingState.activeRoadAlerts.value = TrackingState.activeRoadAlerts.value - "deer"

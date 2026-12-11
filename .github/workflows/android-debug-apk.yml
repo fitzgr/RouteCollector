@@ -4,13 +4,19 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - main
-      - feature/google-maps-overlay
+      - feature/combined-drivebuddy-dec08
+    paths-ignore:
+      - ".github/workflows/android-debug-apk.yml"
+      - "RELEASE_CHANNEL.md"
+concurrency:
+  group: drivebuddy-latest-debug
+  cancel-in-progress: false
 permissions:
   contents: write
 
 jobs:
   build-debug-apk:
+    if: github.ref == 'refs/heads/feature/combined-drivebuddy-dec08'
     runs-on: ubuntu-latest
 
     steps:
@@ -42,7 +48,7 @@ jobs:
       - name: Build debug APK
         run: |
           echo "BUILD_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
-          ./gradlew assembleDebug
+          ./gradlew testDebugUnitTest assembleDebug
 
       - name: Verify APK signing certificate
         run: |

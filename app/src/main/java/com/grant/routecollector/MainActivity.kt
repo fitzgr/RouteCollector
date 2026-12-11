@@ -335,8 +335,8 @@ private fun RouteCollectorScreen() {
     var latestBuildDuration by remember { mutableStateOf<String?>(null) }
     var latestChanges by remember { mutableStateOf<List<String>>(emptyList()) }
     var showUpdateDialog by remember { mutableStateOf(false) }
-    val updatePrefs = remember { context.getSharedPreferences("routecollector_updates", android.content.Context.MODE_PRIVATE) }
-    var dismissedUpdateBuild by remember { mutableIntStateOf(updatePrefs.getInt("dismissed_update_build", -1)) }
+    var dismissedUpdateBuild by remember { mutableIntStateOf(-1) }
+    val updateLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     var latestBuildCode by remember { mutableIntStateOf(-1) }
     var actionsStatus by remember { mutableStateOf<String?>(null) }
     val checkLatestUpdate: suspend () -> Unit = {
@@ -354,6 +354,7 @@ private fun RouteCollectorScreen() {
                     latestApkUrl = manifest.apkUrl
                     latestChanges = manifest.changes
                     updateReady = manifest.code > BuildConfig.VERSION_CODE
+                    if (!updateReady) showUpdateDialog = false
                     updateWebUrl = null
                     updateStatus = manifest.comparison(BuildConfig.VERSION_CODE)
                     updateLastCheckedAt = System.currentTimeMillis()
@@ -419,16 +420,19 @@ private fun RouteCollectorScreen() {
             }
         }
     }
-    LaunchedEffect(Unit) {
-        delay(1200)
-        checkLatestUpdate()
+    LaunchedEffect(updateLifecycle) {
+        updateLifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            dismissedUpdateBuild = -1
+            delay(1200)
+            checkLatestUpdate()
+        }
     }
     LaunchedEffect(showSettings) {
         if (showSettings && updateCheckCount > 0 && !updateBusy) checkLatestUpdate()
     }
     if (showUpdateDialog && updateReady) {
         AlertDialog(
-            onDismissRequest = { showUpdateDialog = false },
+            onDismissRequest = { dismissedUpdateBuild = latestBuildCode; showUpdateDialog = false },
             title = { Text("Drive Buddy update available") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -440,7 +444,7 @@ private fun RouteCollectorScreen() {
                         Text("A newer test build is available.", style = MaterialTheme.typography.bodySmall)
                     }
                     Text("Installed: ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})", style = MaterialTheme.typography.bodySmall)
-                    Text("Update is optional. Not now keeps this version running normally and won’t prompt again for this same build.", style = MaterialTheme.typography.bodySmall)
+                    Text("Download only when ready and parked. Choose Not now to save mobile data; we will remind you next time you open the app.", style = MaterialTheme.typography.bodySmall)
                 }
             },
             confirmButton = {
@@ -454,7 +458,6 @@ private fun RouteCollectorScreen() {
                     showUpdateDialog = false
                     if (latestBuildCode > 0) {
                         dismissedUpdateBuild = latestBuildCode
-                        updatePrefs.edit().putInt("dismissed_update_build", latestBuildCode).apply()
                     }
                 }) { Text("Not now") }
             }

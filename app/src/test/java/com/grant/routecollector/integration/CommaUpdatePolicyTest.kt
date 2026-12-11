@@ -5,6 +5,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CommaUpdatePolicyTest {
+    @Test fun hostKeyRetriesNeverBypassPinOrRetryAuthentication() {
+        assertTrue(CommaUpdatePolicy.retryHostKey(false, true, false))
+        assertTrue(CommaUpdatePolicy.retryHostKey(false, false, true))
+        assertFalse(CommaUpdatePolicy.retryHostKey(true, false, false))
+        assertFalse(CommaUpdatePolicy.retryHostKey(true, true, true))
+        assertFalse(CommaUpdatePolicy.retryHostKey(false, false, false))
+        assertEquals("ssh-ed25519", CommaUpdatePolicy.hostKeyAlgorithms.first())
+        assertTrue(CommaUpdatePolicy.hostKeyAlgorithms.none { it.split(",").contains("ssh-rsa") })
+    }
+
     @Test fun onlyPrivateIpv4ReceiverHostsAreAllowed() {
         assertEquals("10.217.130.59", CommaUpdatePolicy.host("http://10.217.130.59:8765/v1/advisory"))
         listOf("http://8.8.8.8/v1/advisory", "http://localhost/v1/advisory",

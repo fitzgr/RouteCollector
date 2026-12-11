@@ -23,6 +23,17 @@ internal object CommaUpdatePolicy {
     const val repo = "https://github.com/fitzgr/openpilot.git"
     val shaPattern = Regex("[0-9a-f]{40}")
     val fingerprintPattern = Regex("SHA256:[A-Za-z0-9+/]{43}")
+    // Negotiate one host-key family at a time; keep strict fingerprint pinning.
+    val hostKeyAlgorithms = listOf(
+        "ssh-ed25519",
+        "ecdsa-sha2-nistp256",
+        "ecdsa-sha2-nistp384",
+        "ecdsa-sha2-nistp521",
+        "rsa-sha2-512,rsa-sha2-256",
+    )
+    fun retryHostKey(matched: Boolean, rejected: Boolean, negotiationFailed: Boolean): Boolean =
+        !matched && (rejected || negotiationFailed)
+
     fun host(endpoint: String): String? = runCatching {
         val uri = URI(endpoint)
         val host = uri.host ?: return@runCatching null
@@ -88,9 +99,20 @@ internal class CommaSoftwareManager(context: Context) {
         require(CommaUpdatePolicy.fingerprintPattern.matches(pin)) { "Enter verified SHA256 host fingerprint" }
         require(CommaUpdatePolicy.host("http://$host/v1/advisory") == host)
         val client = JSch()
+        var matched = false
+        var rejected = false
+        val observed = linkedSetOf<String>()
         client.setHostKeyRepository(object : HostKeyRepository {
-            override fun check(host: String, key: ByteArray): Int =
-                if (CommaUpdatePolicy.fingerprint(key) == pin) HostKeyRepository.OK else HostKeyRepository.CHANGED
+            override fun check(host: String, key: ByteArray): Int {
+                val actual = CommaUpdatePolicy.fingerprint(key)
+                observed += actual
+                if (actual == pin) {
+                    matched = true
+                    return HostKeyRepository.OK
+                }
+                rejected = true
+                return HostKeyRepository.CHANGED
+            }
             override fun add(hostkey: HostKey, ui: UserInfo?) = Unit
             override fun remove(host: String?, type: String?) = Unit
             override fun remove(host: String?, type: String?, key: ByteArray?) = Unit
@@ -100,13 +122,44 @@ internal class CommaSoftwareManager(context: Context) {
         })
         val key = privateKey()
         try { client.addIdentity("DriveBuddy", key, null, null) } finally { key.fill(0) }
-        val session = client.getSession("comma", host, 22)
-        session.setConfig("StrictHostKeyChecking", "yes")
-        session.setConfig("PreferredAuthentications", "publickey")
-        session.setServerAliveInterval(5_000)
+        var session: Session? = null
         try {
-            session.connect(10_000)
-            val channel = session.openChannel("exec") as ChannelExec
+            val savedAlgorithm = prefs.getString("host_key_algorithm", null)
+                .takeIf { prefs.getString("fingerprint", null) == pin }
+            val algorithms = (listOfNotNull(savedAlgorithm) + CommaUpdatePolicy.hostKeyAlgorithms).distinct()
+                .filter { it in CommaUpdatePolicy.hostKeyAlgorithms }
+            var lastError: JSchException? = null
+            for (algorithm in algorithms) {
+                matched = false
+                rejected = false
+                val attempt = client.getSession("comma", host, 22)
+                attempt.setConfig("StrictHostKeyChecking", "yes")
+                attempt.setConfig("PreferredAuthentications", "publickey")
+                attempt.setConfig("server_host_key", algorithm)
+                attempt.setServerAliveInterval(5_000)
+                try {
+                    attempt.connect(10_000)
+                    check(matched) { "SSH host fingerprint was not verified" }
+                    session = attempt
+                    prefs.edit().putString("fingerprint", pin).putString("host_key_algorithm", algorithm).apply()
+                    break
+                } catch (e: JSchException) {
+                    attempt.disconnect()
+                    lastError = e
+                    val negotiationFailed = e is JSchAlgoNegoFailException ||
+                        e.message.orEmpty().contains("There are not any available sig algorithm", ignoreCase = true)
+                    if (!CommaUpdatePolicy.retryHostKey(matched, rejected, negotiationFailed)) throw e
+                } catch (e: Exception) {
+                    attempt.disconnect()
+                    throw e
+                }
+            }
+            val connected = session ?: error(
+                "No supported SSH host key matches your verified fingerprint. " +
+                    "Observed (unverified): " + observed.joinToString(", ") +
+                    ". " + (lastError?.message ?: "No supported host key algorithm")
+            )
+            val channel = connected.openChannel("exec") as ChannelExec
             val stderr = ByteArrayOutputStream()
             channel.setErrStream(stderr)
             channel.setCommand(command)
@@ -132,7 +185,7 @@ internal class CommaSoftwareManager(context: Context) {
                 check(channel.exitStatus == 0) { (text + "\n" + stderr.toString("UTF-8")).trim().take(2500).ifBlank { "SSH command failed" } }
                 return text
             } finally { channel.disconnect() }
-        } finally { session.disconnect(); client.removeAllIdentity() }
+        } finally { session?.disconnect(); client.removeAllIdentity() }
     }
     // Require manager offroad state and fresh device/Panda telemetry. Unknown never authorizes installation.
     private val dollar = '$'

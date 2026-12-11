@@ -1,0 +1,185 @@
+package com.grant.routecollector.integration
+
+import android.content.Context
+import android.os.SystemClock
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import com.jcraft.jsch.*
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.net.URI
+import java.net.URL
+import java.security.KeyStore
+import java.security.MessageDigest
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import javax.net.ssl.HttpsURLConnection
+
+internal object CommaUpdatePolicy {
+    const val branch = "feature/drivebuddy-live-vehicle-stream"
+    const val repo = "https://github.com/fitzgr/openpilot.git"
+    val shaPattern = Regex("[0-9a-f]{40}")
+    val fingerprintPattern = Regex("SHA256:[A-Za-z0-9+/]{43}")
+    fun host(endpoint: String): String? = runCatching {
+        val uri = URI(endpoint)
+        val host = uri.host ?: return@runCatching null
+        if (uri.scheme !in setOf("http", "https") || uri.userInfo != null || uri.path != "/v1/advisory") return@runCatching null
+        val parts = host.split(".")
+        if (parts.size != 4 || parts.any { !it.matches(Regex("[0-9]{1,3}")) }) return@runCatching null
+        val n = parts.map { it.toInt() }
+        if (n.any { it !in 0..255 }) return@runCatching null
+        if (n[0] == 10 || (n[0] == 172 && n[1] in 16..31) || (n[0] == 192 && n[1] == 168)) host else null
+    }.getOrNull()
+    fun fingerprint(key: ByteArray): String = "SHA256:" +
+        Base64.encodeToString(MessageDigest.getInstance("SHA-256").digest(key), Base64.NO_WRAP or Base64.NO_PADDING)
+    fun candidate(body: JSONObject): String {
+        val run = body.getJSONArray("workflow_runs").optJSONObject(0) ?: error("No validation run")
+        check(run.optString("head_branch") == branch && run.optString("event") == "push" &&
+            run.optJSONObject("head_repository")?.optString("full_name") == "fitzgr/openpilot" &&
+            run.optString("status") == "completed" && run.optString("conclusion") == "success") {
+            "Latest receiver validation has not passed"
+        }
+        return run.getString("head_sha").also { require(shaPattern.matches(it)) }
+    }
+}
+
+internal class CommaSoftwareManager(context: Context) {
+    private val prefs = context.getSharedPreferences("comma_ssh_pairing", Context.MODE_PRIVATE)
+    private val alias = "drivebuddy-comma-ssh-v1"
+    private fun secret(): SecretKey {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (store.getKey(alias, null) as? SecretKey)?.let { return it }
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
+            init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
+        }.generateKey()
+    }
+    fun publicKey(): String = prefs.getString("public", "").orEmpty()
+    fun fingerprint(): String = prefs.getString("fingerprint", "").orEmpty()
+    fun generateKey(): String {
+        if (publicKey().isNotEmpty()) return publicKey()
+        val pair = KeyPair.genKeyPair(JSch(), KeyPair.RSA, 3072)
+        try {
+            val clear = ByteArrayOutputStream().also { pair.writePrivateKey(it) }.toByteArray()
+            try {
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.ENCRYPT_MODE, secret())
+                val encrypted = cipher.doFinal(clear)
+                val public = ByteArrayOutputStream().also { pair.writePublicKey(it, "DriveBuddy-Comma") }.toString("UTF-8").trim()
+                check(prefs.edit().putString("private", Base64.encodeToString(encrypted, Base64.NO_WRAP))
+                    .putString("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+                    .putString("public", public).commit())
+                return public
+            } finally { clear.fill(0) }
+        } finally { pair.dispose() }
+    }
+    private fun privateKey(): ByteArray {
+        val encrypted = Base64.decode(prefs.getString("private", null) ?: error("Create SSH key first"), Base64.DEFAULT)
+        val iv = Base64.decode(prefs.getString("iv", null) ?: error("Missing SSH key IV"), Base64.DEFAULT)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, secret(), GCMParameterSpec(128, iv))
+        return cipher.doFinal(encrypted)
+    }
+    private fun ssh(host: String, pin: String, command: String, timeoutMs: Long = 25_000): String {
+        require(CommaUpdatePolicy.fingerprintPattern.matches(pin)) { "Enter verified SHA256 host fingerprint" }
+        require(CommaUpdatePolicy.host("http://$host/v1/advisory") == host)
+        val client = JSch()
+        client.setHostKeyRepository(object : HostKeyRepository {
+            override fun check(host: String, key: ByteArray): Int =
+                if (CommaUpdatePolicy.fingerprint(key) == pin) HostKeyRepository.OK else HostKeyRepository.CHANGED
+            override fun add(hostkey: HostKey, ui: UserInfo?) = Unit
+            override fun remove(host: String?, type: String?) = Unit
+            override fun remove(host: String?, type: String?, key: ByteArray?) = Unit
+            override fun getKnownHostsRepositoryID(): String = "DriveBuddy pinned host"
+            override fun getHostKey(): Array<HostKey> = emptyArray()
+            override fun getHostKey(host: String?, type: String?): Array<HostKey> = emptyArray()
+        })
+        val key = privateKey()
+        try { client.addIdentity("DriveBuddy", key, null, null) } finally { key.fill(0) }
+        val session = client.getSession("comma", host, 22)
+        session.setConfig("StrictHostKeyChecking", "yes")
+        session.setConfig("PreferredAuthentications", "publickey")
+        session.setServerAliveInterval(5_000)
+        try {
+            session.connect(10_000)
+            val channel = session.openChannel("exec") as ChannelExec
+            val stderr = ByteArrayOutputStream()
+            channel.setErrStream(stderr)
+            channel.setCommand(command)
+            channel.setInputStream(null)
+            val input = channel.inputStream
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(4096)
+            try {
+                channel.connect(10_000)
+                val deadline = SystemClock.elapsedRealtime() + timeoutMs
+                while (true) {
+                    while (input.available() > 0) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        output.write(buffer, 0, count)
+                        check(output.size() <= 64 * 1024) { "Remote output limit exceeded" }
+                    }
+                    if (channel.isClosed && input.available() == 0) break
+                    check(SystemClock.elapsedRealtime() < deadline) { "SSH timed out; check installed version before retrying" }
+                    Thread.sleep(50)
+                }
+                val text = output.toString("UTF-8").trim()
+                check(channel.exitStatus == 0) { (text + "\n" + stderr.toString("UTF-8")).trim().take(2500).ifBlank { "SSH command failed" } }
+                return text
+            } finally { channel.disconnect() }
+        } finally { session.disconnect(); client.removeAllIdentity() }
+    }
+    // Require manager offroad state and fresh device/Panda telemetry. Unknown never authorizes installation.
+    private val dollar = '$'
+    private val offroad = """test "$dollar(cat /data/params/d/IsOffroad 2>/dev/null)" = 1 && /usr/local/venv/bin/python3 -c 'import sys,time; from openpilot.cereal import messaging; sm=messaging.SubMaster(["deviceState","pandaStates"]); [sm.update(500) for _ in range(8)]; p=sm["pandaStates"]; fresh=all(sm.alive[n] and sm.valid[n] and 0 <= time.monotonic()-sm.logMonoTime[n]/1e9 <= 2 for n in ("deviceState","pandaStates")); sys.exit(0 if fresh and not sm["deviceState"].started and len(p)>0 and all(str(x.pandaType)!="unknown" and not x.ignitionLine and not x.ignitionCan for x in p) else 1)'"""
+    private val cd = "cd /data/openpilot || exit 1; "
+    data class Installed(val sha: String, val branch: String, val offroad: Boolean)
+    fun inspect(host: String, pin: String): Installed {
+        val result = ssh(host, pin, cd + """git rev-parse HEAD && git branch --show-current && if $offroad; then echo OFFROAD; else echo NOT_OFFROAD; fi""")
+        val lines = result.lines()
+        require(lines.size >= 3 && CommaUpdatePolicy.shaPattern.matches(lines[0])) { "Unexpected Comma version response" }
+        prefs.edit().putString("fingerprint", pin).apply()
+        return Installed(lines[0], lines[1], lines.last() == "OFFROAD")
+    }
+    fun validatedCandidate(): String {
+        val connection = URL("https://api.github.com/repos/fitzgr/openpilot/actions/workflows/drivebuddy-shadow-validation.yml/runs?branch=feature%2Fdrivebuddy-live-vehicle-stream&event=push&per_page=1").openConnection() as HttpsURLConnection
+        try {
+            connection.connectTimeout = 10_000
+            connection.readTimeout = 10_000
+            connection.instanceFollowRedirects = false
+            connection.setRequestProperty("Accept", "application/vnd.github+json")
+            connection.setRequestProperty("User-Agent", "DriveBuddy-Comma-Manager")
+            check(connection.responseCode == 200) { "GitHub validation unavailable (HTTP " + connection.responseCode + ")" }
+            return CommaUpdatePolicy.candidate(JSONObject(connection.inputStream.bufferedReader().use { it.readText() }))
+        } finally { connection.disconnect() }
+    }
+    fun install(host: String, pin: String, expectedInstalled: String, target: String): String {
+        require(CommaUpdatePolicy.shaPattern.matches(expectedInstalled) && CommaUpdatePolicy.shaPattern.matches(target))
+        check(validatedCandidate() == target) { "Validation changed; check updates again" }
+        val repo = CommaUpdatePolicy.repo
+        val branch = CommaUpdatePolicy.branch
+        val command = cd + """
+            set -e
+            $offroad || { echo "Vehicle must be parked, ignition off, and Panda status fresh"; exit 1; }
+            test "$dollar(git rev-parse HEAD)" = "$expectedInstalled" || { echo "Installed version changed"; exit 1; }
+            test -z "$dollar(git status --porcelain)" || { echo "Working tree is not clean"; exit 1; }
+            GIT_TERMINAL_PROMPT=0 git fetch --no-tags $repo refs/heads/$branch
+            test "$dollar(git rev-parse FETCH_HEAD)" = "$target" || { echo "Branch changed; check again"; exit 1; }
+            git merge-base --is-ancestor HEAD "$target" || { echo "Not a fast-forward"; exit 1; }
+            git diff --quiet HEAD "$target" -- . ':!openpilot/drivebuddy_shadow/**' || { echo "Update touches files outside the read-only bridge; manual review required"; exit 1; }
+            $offroad || { echo "Vehicle no longer offroad"; exit 1; }
+            test -z "$dollar(git status --porcelain)"
+            git -c core.hooksPath=/dev/null merge --ff-only "$target"
+            test "$dollar(git rev-parse HEAD)" = "$target"
+            git rev-parse HEAD
+        """.trimIndent()
+        return ssh(host, pin, command, 180_000)
+    }
+    fun restart(host: String, pin: String): String =
+        ssh(host, pin, cd + """$offroad || { echo "Vehicle not confirmed offroad"; exit 1; }; sudo -n reboot""")
+}

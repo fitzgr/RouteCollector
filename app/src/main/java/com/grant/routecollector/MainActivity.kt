@@ -26,6 +26,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import com.grant.routecollector.integration.DriveBuddyUpdater
 import com.grant.routecollector.integration.ReceiverBackoff
+import com.grant.routecollector.ui.CommaSoftwareManagerScreen
 import com.grant.routecollector.ui.LiveVehicleTelemetryScreen
 import com.grant.routecollector.ui.TelemetryStreamsScreen
 import androidx.activity.ComponentActivity
@@ -558,6 +559,10 @@ private fun RouteCollectorScreen() {
     val shadowLeftBlindspot by TrackingState.shadowLeftBlindspot.collectAsStateWithLifecycle()
     val shadowRightBlindspot by TrackingState.shadowRightBlindspot.collectAsStateWithLifecycle()
     val shadowBlindspotStatus by TrackingState.shadowBlindspotStatus.collectAsStateWithLifecycle()
+    var showCommaSoftwareManager by remember { mutableStateOf(false) }
+    if (showCommaSoftwareManager) {
+        CommaSoftwareManagerScreen(shadowEndpoint.trim()) { showCommaSoftwareManager = false }
+    }
     var showTelemetryStreams by remember { mutableStateOf(false) }
     if (showTelemetryStreams) {
         TelemetryStreamsScreen(shadowEndpoint.trim(), shadowToken) { showTelemetryStreams = false }
@@ -1548,6 +1553,7 @@ private fun RouteCollectorScreen() {
                             ) { Text("Test connection (no car control)") }
                             Text("Bridge status: $shadowStatus", style = MaterialTheme.typography.bodySmall)
                             HorizontalDivider()
+                            OutlinedButton(onClick = { showCommaSoftwareManager = true }) { Text("Comma 4 Software Manager") }
                             OutlinedButton(onClick = { showTelemetry = true }) {
                                 Text("Live Vehicle Telemetry")
                             }

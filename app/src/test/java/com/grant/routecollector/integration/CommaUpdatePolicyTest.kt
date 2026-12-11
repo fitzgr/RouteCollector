@@ -1,0 +1,27 @@
+package com.grant.routecollector.integration
+
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class CommaUpdatePolicyTest {
+    @Test fun onlyPrivateIpv4ReceiverHostsAreAllowed() {
+        assertEquals("10.217.130.59", CommaUpdatePolicy.host("http://10.217.130.59:8765/v1/advisory"))
+        listOf("http://8.8.8.8/v1/advisory", "http://localhost/v1/advisory",
+            "http://foo@10.1.2.3/v1/advisory", "http://10.1.2.3/other", "http://172.32.1.1/v1/advisory").forEach {
+            assertNull(CommaUpdatePolicy.host(it))
+        }
+    }
+    @Test fun onlySuccessfulExpectedWorkflowRunProvidesCandidate() {
+        val sha = "a".repeat(40)
+        val run = JSONObject().put("head_branch", CommaUpdatePolicy.branch).put("event", "push")
+            .put("head_repository", JSONObject().put("full_name", "fitzgr/openpilot"))
+            .put("status", "completed").put("conclusion", "success").put("head_sha", sha)
+        val body = JSONObject().put("workflow_runs", org.json.JSONArray().put(run))
+        assertEquals(sha, CommaUpdatePolicy.candidate(body))
+        for (value in listOf("failure", "cancelled", "neutral")) {
+            run.put("conclusion", value)
+            assertTrue(runCatching { CommaUpdatePolicy.candidate(body) }.isFailure)
+        }
+    }
+}

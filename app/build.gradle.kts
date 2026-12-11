@@ -68,4 +68,5 @@ dependencies {
     ksp("androidx.room:room-compiler:2.8.5")
 
     implementation("androidx.core:core-ktx:1.15.0")
+    implementation("com.github.mwiede:jsch:2.28.8")
 }

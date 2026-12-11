@@ -1070,6 +1070,37 @@ private fun RouteCollectorScreen() {
                             ).semantics { contentDescription = if (commaConnected) "Settings, Comma connected" else "Settings, Comma not connected" },
                             contentPadding = PaddingValues(0.dp)) { Text("\u2699") }
                     }
+                    if (recentZones.isNotEmpty()) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Recent zones", style = MaterialTheme.typography.labelMedium)
+                            Button(onClick = {
+                                // Only dismiss the on-screen collection history. All saved road facts,
+                                // live speed context, active zones and current alerts remain unchanged.
+                                TrackingState.recentZones.value = emptyList()
+                            }) { Text("Keep All (${keepSeconds}s)") }
+                        }
+                        recentZones.forEach { zone ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                val recentLabel = if (zone.kind == "passing") "Oncoming traffic" else zone.label
+                                Text(recentLabel, modifier = Modifier.weight(1f), maxLines = 1)
+                                TextButton(onClick = { TrackingState.dismissRecentZone(zone.markerId) }) { Text("Keep") }
+                                TextButton(onClick = {
+                                    TrackingState.dismissRecentZone(zone.markerId)
+                                    scope.launch {
+                                        val facts = dao.getSpokenRoadFacts()
+                                        val targets = if (zone.pairId != null) facts.filter { pairId(it.note) == zone.pairId } else facts.filter { it.id == zone.markerId }
+                                        targets.forEach { dao.deleteMarker(it.id) }
+                                        when (zone.kind) {
+                                            "community", "senior", "passing" -> TrackingState.activeZoneKinds.value = TrackingState.activeZoneKinds.value - zone.kind
+                                            "deer" -> TrackingState.activeRoadAlerts.value = TrackingState.activeRoadAlerts.value - "deer"
+                                            "speed" -> context.startService(Intent(context, DriveTrackingService::class.java).apply { action = DriveTrackingService.ACTION_CLEAR_SPEED_ZONE })
+                                        }
+                                        speakPrompt(if (targets.isNotEmpty()) "$recentLabel deleted" else "Zone already removed")
+                                    }
+                                }) { Text("Delete") }
+                            }
+                        }
+                    }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             "${postedSpeed?.let { "${if (collectedSpeed) "Collected" else "Posted"} $it km/h" } ?: "Pending"}   ${liveSpeed?.label() ?: "--"}",
@@ -1618,37 +1649,6 @@ private fun RouteCollectorScreen() {
                                     speakPrompt("Camera removed")
                                 }
                             }) { Text("Remove") }
-                        }
-                    }
-                    if (recentZones.isNotEmpty()) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Recent zones", style = MaterialTheme.typography.labelMedium)
-                            TextButton(onClick = {
-                                // Only dismiss the on-screen collection history. All saved road facts,
-                                // live speed context, active zones and current alerts remain unchanged.
-                                TrackingState.recentZones.value = emptyList()
-                            }) { Text("Keep all (${keepSeconds}s)") }
-                        }
-                        recentZones.forEach { zone ->
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                                val recentLabel = if (zone.kind == "passing") "Oncoming traffic" else zone.label
-                                Text(recentLabel, modifier = Modifier.weight(1f), maxLines = 1)
-                                TextButton(onClick = { TrackingState.dismissRecentZone(zone.markerId) }) { Text("Keep") }
-                                TextButton(onClick = {
-                                    TrackingState.dismissRecentZone(zone.markerId)
-                                    scope.launch {
-                                        val facts = dao.getSpokenRoadFacts()
-                                        val targets = if (zone.pairId != null) facts.filter { pairId(it.note) == zone.pairId } else facts.filter { it.id == zone.markerId }
-                                        targets.forEach { dao.deleteMarker(it.id) }
-                                        when (zone.kind) {
-                                            "community", "senior", "passing" -> TrackingState.activeZoneKinds.value = TrackingState.activeZoneKinds.value - zone.kind
-                                            "deer" -> TrackingState.activeRoadAlerts.value = TrackingState.activeRoadAlerts.value - "deer"
-                                            "speed" -> context.startService(Intent(context, DriveTrackingService::class.java).apply { action = DriveTrackingService.ACTION_CLEAR_SPEED_ZONE })
-                                        }
-                                        speakPrompt(if (targets.isNotEmpty()) "$recentLabel deleted" else "Zone already removed")
-                                    }
-                                }) { Text("Delete") }
-                            }
                         }
                     }
                     if (postedSpeed != null || activeZones.isNotEmpty() || activeRoadAlerts.isNotEmpty()) {

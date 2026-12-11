@@ -55,6 +55,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.animation.core.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import android.media.AudioManager
@@ -329,6 +330,7 @@ private fun RouteCollectorScreen() {
     val liveSpeed by TrackingState.liveSpeed.collectAsStateWithLifecycle()
     val collectedSpeed by TrackingState.currentSpeedIsCollected.collectAsStateWithLifecycle()
     var showSettings by remember { mutableStateOf(false) }
+    var settingsSection by rememberSaveable { mutableStateOf("Update") }
     var driveSummary by remember { mutableStateOf<DriveSummary?>(null) }
     var autoStartArmed by remember { mutableStateOf(true) }
     var autoStartInProgress by remember { mutableStateOf(false) }
@@ -1114,7 +1116,7 @@ private fun RouteCollectorScreen() {
                             }
                         }, modifier = Modifier.height(34.dp), colors = ButtonDefaults.buttonColors(containerColor = if (activeDriveId == null) Color(0xFFDDEEDD) else Color(0xFFF4C7C3), contentColor = Color(0xFF263238)), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text(if (activeDriveId == null) "▶ Start" else "■ Stop", style = MaterialTheme.typography.bodySmall) }
                         Button(onClick = { showHistory = true }, modifier = Modifier.height(34.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE0E0E0), contentColor = Color(0xFF37474F)), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("History", style = MaterialTheme.typography.bodySmall) }
-                        TextButton(onClick = { showSettings = !showSettings },
+                        TextButton(onClick = { settingsSection = "Update"; showSettings = true },
                             modifier = Modifier.size(34.dp).semantics { contentDescription = "Settings" },
                             contentPadding = PaddingValues(0.dp)) { Text("\u2699") }
                     }
@@ -1156,7 +1158,7 @@ private fun RouteCollectorScreen() {
                             modifier = Modifier.weight(1f)
                         )
                         tomTomFlow?.direction?.takeIf { tomTomEnabled }?.let { direction ->
-                            TextButton(onClick = { showTomTomDiagnostics = true }) { Text(direction) }
+                            TextButton(onClick = { showSettings = false; showTomTomDiagnostics = true }) { Text(direction) }
                         }
                         TextButton(onClick = {
                             val driveId = activeDriveId
@@ -1374,9 +1376,144 @@ private fun RouteCollectorScreen() {
                             }) { Text("Set") }
                     }
                     if (showSettings) {
-                        Column(Modifier.fillMaxWidth().heightIn(max = 380.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Settings", style = MaterialTheme.typography.labelMedium)
-                        HorizontalDivider()
+                        androidx.compose.ui.window.Dialog(
+                            onDismissRequest = { showSettings = false },
+                            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+                        ) {
+                            Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                                Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Drive Buddy settings", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                                        TextButton(onClick = { showSettings = false }) { Text("Done") }
+                                    }
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        val sections = if (BuildConfig.DEBUG) listOf("Update", "General", "Comma") else listOf("Update", "General")
+                                        sections.forEach { section ->
+                                            if (settingsSection == section) {
+                                                Button(onClick = { settingsSection = section }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) { Text(section, maxLines = 1) }
+                                            } else {
+                                                OutlinedButton(onClick = { settingsSection = section }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) { Text(section, maxLines = 1) }
+                                            }
+                                        }
+                                    }
+                                    HorizontalDivider()
+                                    key(settingsSection) {
+                                        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            when (settingsSection) {
+                                                "Update" -> {
+                                                    Text("Software update", style = MaterialTheme.typography.titleMedium)
+                        Text("Installed: ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})", style = MaterialTheme.typography.bodySmall)
+                        latestBuildLabel?.let { Text("Latest: $it", style = MaterialTheme.typography.bodySmall) }
+                        latestBuildDuration?.let { Text("Last build duration: $it", style = MaterialTheme.typography.bodySmall) }
+                        if (latestChanges.isNotEmpty()) {
+                            Text("What’s new", style = MaterialTheme.typography.labelLarge)
+                            latestChanges.take(5).forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
+                        }
+                        Text("Update: $updateStatus", style = MaterialTheme.typography.bodySmall)
+                        actionsStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        Text("Update channel: latest-debug (separate from test prereleases)", style = MaterialTheme.typography.bodySmall)
+                        var updateCopyFeedback by remember { mutableStateOf(false) }
+                        OutlinedButton(onClick = {
+                            val checked = updateLastCheckedAt?.let {
+                                java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.CANADA).format(Date(it))
+                            } ?: "Never"
+                            val report = buildString {
+                                appendLine("Drive Buddy software update diagnostics")
+                                appendLine("Installed: ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})")
+                                appendLine("Update channel: latest-debug")
+                                appendLine("Manifest: https://github.com/fitzgr/RouteCollector/releases/download/latest-debug/update.json")
+                                appendLine("Latest: ${latestBuildLabel ?: "Unknown"}")
+                                appendLine("Latest build code: $latestBuildCode")
+                                appendLine("Build duration: ${latestBuildDuration ?: "Unknown"}")
+                                appendLine("Update available: $updateReady")
+                                appendLine("Update status: $updateStatus")
+                                appendLine("Last checked: $checked (check #$updateCheckCount)")
+                                actionsStatus?.let { appendLine(it) }
+                                appendLine("Release page: ${updateWebUrl ?: "https://github.com/fitzgr/RouteCollector/releases/tag/latest-debug"}")
+                                appendLine("Changes:")
+                                if (latestChanges.isEmpty()) appendLine("  None reported")
+                                else latestChanges.forEach { appendLine("  - $it") }
+                                appendLine("Comma bridge: $shadowStatus")
+                                appendLine("Blind-spot connection: $shadowBlindspotStatus")
+                                appendLine("Receiver console: $consoleStatus")
+                                appendLine("TomTom: $tomTomStatus")
+                                // Deliberately exclude API keys, tokens, and private receiver addresses.
+                            }
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            clipboard.setPrimaryClip(ClipData.newPlainText("Drive Buddy update diagnostics", report))
+                            updateCopyFeedback = true
+                        }) { Text("Copy update diagnostics") }
+                        if (updateCopyFeedback) Text("Diagnostics copied (credentials excluded)", style = MaterialTheme.typography.bodySmall)
+
+                        updateLastCheckedAt?.let { checked ->
+                            Text("Last checked: " + java.text.SimpleDateFormat("h:mm:ss a", Locale.getDefault()).format(Date(checked)) + " • check #$updateCheckCount", style = MaterialTheme.typography.bodySmall)
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = {
+                                if (!updateBusy) scope.launch { checkLatestUpdate() }
+                            }, enabled = !updateBusy) { Text(if (updateBusy) "Checking..." else "Check now") }
+                            Button(onClick = installUpdate, enabled = updateReady && !updateBusy) {
+                                Text("Update")
+                            }
+                            updateWebUrl?.let { url ->
+                                Button(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }) { Text("Open latest build") }
+                            }
+                        }
+                                                }
+                                                "General" -> {
+                                                    Text("General configuration", style = MaterialTheme.typography.titleMedium)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = {
+                                scope.launch {
+                                    restoreStatus = try {
+                                        "Saved " + RouteDataExporter.exportToDownloads(context, dao)
+                                    } catch (e: Exception) {
+                                        "Backup failed: ${e.message ?: "unknown error"}"
+                                    }
+                                }
+                            }) { Text("Backup JSON") }
+                            OutlinedButton(onClick = {
+                                restoreLauncher.launch(arrayOf("application/json", "text/plain"))
+                            }) { Text("Restore JSON") }
+                        }
+                        restoreStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Visual alerts")
+                            Switch(checked = visualAlerts, onCheckedChange = { visualAlerts = it; prefs.edit().putBoolean("visual_alerts_enabled", it).apply() })
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Camera warning: $cameraWarning m")
+                            Row {
+                                TextButton(onClick = { cameraWarning = (cameraWarning - 50).coerceAtLeast(100); prefs.edit().putInt("red_light_camera_warning_metres", cameraWarning).apply() }) { Text("−50") }
+                                TextButton(onClick = { cameraWarning = (cameraWarning + 50).coerceAtMost(500); prefs.edit().putInt("red_light_camera_warning_metres", cameraWarning).apply() }) { Text("+50") }
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Hard braking: %.2f g".format(Locale.CANADA, hardBrakeThresholdG))
+                            Row {
+                                TextButton(onClick = {
+                                    hardBrakeThresholdG = (hardBrakeThresholdG - 0.05f).coerceAtLeast(0.15f)
+                                    prefs.edit().putFloat("hard_brake_threshold_g", hardBrakeThresholdG).apply()
+                                }) { Text("−") }
+                                TextButton(onClick = {
+                                    hardBrakeThresholdG = (hardBrakeThresholdG + 0.05f).coerceAtMost(0.60f)
+                                    prefs.edit().putFloat("hard_brake_threshold_g", hardBrakeThresholdG).apply()
+                                }) { Text("+") }
+                            }
+                        }
+                        Text("0.30 g is the starting calibration. Compare Drive Buddy events with Ajusto and tune this over time.", style = MaterialTheme.typography.bodySmall)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Speed tolerance: $toleranceSpeed +$toleranceValue")
+                            Row {
+                                TextButton(onClick = {
+                                    toleranceSpeed = if (toleranceSpeed >= 110) 40 else toleranceSpeed + 10
+                                    toleranceValue = prefs.getInt("speed_tolerance_$toleranceSpeed", if (toleranceSpeed >= 100) 9 else 8)
+                                }) { Text("Speed") }
+                                TextButton(onClick = { toleranceValue = (toleranceValue - 1).coerceAtLeast(0); prefs.edit().putInt("speed_tolerance_$toleranceSpeed", toleranceValue).apply() }) { Text("−") }
+                                TextButton(onClick = { toleranceValue = (toleranceValue + 1).coerceAtMost(20); prefs.edit().putInt("speed_tolerance_$toleranceSpeed", toleranceValue).apply() }) { Text("+") }
+                            }
+                        }
+                                                    HorizontalDivider()
                         Text("TomTom live traffic flow (read-only)", style = MaterialTheme.typography.labelLarge)
                         Text("Traffic speed is not a posted speed limit. Queries run at most once per minute during a recorded drive; no cruise control changes.", style = MaterialTheme.typography.bodySmall)
                         OutlinedTextField(
@@ -1401,14 +1538,16 @@ private fun RouteCollectorScreen() {
                         }
                         Text("TomTom: $tomTomStatus", style = MaterialTheme.typography.bodySmall)
                         tomTomFlow?.takeIf { tomTomEnabled }?.let { flow ->
-                            TextButton(onClick = { showTomTomDiagnostics = true }) {
+                            TextButton(onClick = { showSettings = false; showTomTomDiagnostics = true }) {
                                 Text("Traffic ${flow.currentKph} km/h · Free flow ${flow.freeFlowKph} km/h" +
                                     flow.direction?.let { " · $it" }.orEmpty() +
                                     if (flow.closed) " (road closure reported)" else "")
                             }
                         }
-                        TextButton(onClick = { showTomTomDiagnostics = true }) { Text("Traffic diagnostics") }
+                        TextButton(onClick = { showSettings = false; showTomTomDiagnostics = true }) { Text("Traffic diagnostics") }
 
+                                                }
+                                                "Comma" -> {
                         if (BuildConfig.DEBUG) {
                             HorizontalDivider()
                             Text("Comma bridge — SHADOW TEST ONLY", style = MaterialTheme.typography.labelLarge)
@@ -1553,11 +1692,11 @@ private fun RouteCollectorScreen() {
                             ) { Text("Test connection (no car control)") }
                             Text("Bridge status: $shadowStatus", style = MaterialTheme.typography.bodySmall)
                             HorizontalDivider()
-                            OutlinedButton(onClick = { showCommaSoftwareManager = true }) { Text("Comma 4 Software Manager") }
-                            OutlinedButton(onClick = { showTelemetry = true }) {
+                            OutlinedButton(onClick = { showSettings = false; showCommaSoftwareManager = true }) { Text("Comma 4 Software Manager") }
+                            OutlinedButton(onClick = { showSettings = false; showTelemetry = true }) {
                                 Text("Live Vehicle Telemetry")
                             }
-                            OutlinedButton(onClick = { showTelemetryStreams = true }) {
+                            OutlinedButton(onClick = { showSettings = false; showTelemetryStreams = true }) {
                                 Text("Telemetry Streams")
                             }
                             Text("Comma receiver console (read-only)", style = MaterialTheme.typography.labelLarge)
@@ -1576,115 +1715,13 @@ private fun RouteCollectorScreen() {
 
                             HorizontalDivider()
                         }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = {
-                                scope.launch {
-                                    restoreStatus = try {
-                                        "Saved " + RouteDataExporter.exportToDownloads(context, dao)
-                                    } catch (e: Exception) {
-                                        "Backup failed: ${e.message ?: "unknown error"}"
+                                                }
+                                            }
+                                        }
                                     }
                                 }
-                            }) { Text("Backup JSON") }
-                            OutlinedButton(onClick = {
-                                restoreLauncher.launch(arrayOf("application/json", "text/plain"))
-                            }) { Text("Restore JSON") }
-                        }
-                        restoreStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                        Text("Installed: ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})", style = MaterialTheme.typography.bodySmall)
-                        latestBuildLabel?.let { Text("Latest: $it", style = MaterialTheme.typography.bodySmall) }
-                        latestBuildDuration?.let { Text("Last build duration: $it", style = MaterialTheme.typography.bodySmall) }
-                        if (latestChanges.isNotEmpty()) {
-                            Text("What’s new", style = MaterialTheme.typography.labelLarge)
-                            latestChanges.take(5).forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
-                        }
-                        Text("Update: $updateStatus", style = MaterialTheme.typography.bodySmall)
-                        actionsStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                        Text("Update channel: latest-debug (separate from test prereleases)", style = MaterialTheme.typography.bodySmall)
-                        var updateCopyFeedback by remember { mutableStateOf(false) }
-                        OutlinedButton(onClick = {
-                            val checked = updateLastCheckedAt?.let {
-                                java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.CANADA).format(Date(it))
-                            } ?: "Never"
-                            val report = buildString {
-                                appendLine("Drive Buddy software update diagnostics")
-                                appendLine("Installed: ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})")
-                                appendLine("Update channel: latest-debug")
-                                appendLine("Manifest: https://github.com/fitzgr/RouteCollector/releases/download/latest-debug/update.json")
-                                appendLine("Latest: ${latestBuildLabel ?: "Unknown"}")
-                                appendLine("Latest build code: $latestBuildCode")
-                                appendLine("Build duration: ${latestBuildDuration ?: "Unknown"}")
-                                appendLine("Update available: $updateReady")
-                                appendLine("Update status: $updateStatus")
-                                appendLine("Last checked: $checked (check #$updateCheckCount)")
-                                actionsStatus?.let { appendLine(it) }
-                                appendLine("Release page: ${updateWebUrl ?: "https://github.com/fitzgr/RouteCollector/releases/tag/latest-debug"}")
-                                appendLine("Changes:")
-                                if (latestChanges.isEmpty()) appendLine("  None reported")
-                                else latestChanges.forEach { appendLine("  - $it") }
-                                appendLine("Comma bridge: $shadowStatus")
-                                appendLine("Blind-spot connection: $shadowBlindspotStatus")
-                                appendLine("Receiver console: $consoleStatus")
-                                appendLine("TomTom: $tomTomStatus")
-                                // Deliberately exclude API keys, tokens, and private receiver addresses.
-                            }
-                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            clipboard.setPrimaryClip(ClipData.newPlainText("Drive Buddy update diagnostics", report))
-                            updateCopyFeedback = true
-                        }) { Text("Copy update diagnostics") }
-                        if (updateCopyFeedback) Text("Diagnostics copied (credentials excluded)", style = MaterialTheme.typography.bodySmall)
-
-                        updateLastCheckedAt?.let { checked ->
-                            Text("Last checked: " + java.text.SimpleDateFormat("h:mm:ss a", Locale.getDefault()).format(Date(checked)) + " • check #$updateCheckCount", style = MaterialTheme.typography.bodySmall)
-                        }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = {
-                                if (!updateBusy) scope.launch { checkLatestUpdate() }
-                            }, enabled = !updateBusy) { Text(if (updateBusy) "Checking..." else "Check now") }
-                            Button(onClick = installUpdate, enabled = updateReady && !updateBusy) {
-                                Text("Update")
-                            }
-                            updateWebUrl?.let { url ->
-                                Button(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }) { Text("Open latest build") }
                             }
                         }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Visual alerts")
-                            Switch(checked = visualAlerts, onCheckedChange = { visualAlerts = it; prefs.edit().putBoolean("visual_alerts_enabled", it).apply() })
-                        }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Camera warning: $cameraWarning m")
-                            Row {
-                                TextButton(onClick = { cameraWarning = (cameraWarning - 50).coerceAtLeast(100); prefs.edit().putInt("red_light_camera_warning_metres", cameraWarning).apply() }) { Text("−50") }
-                                TextButton(onClick = { cameraWarning = (cameraWarning + 50).coerceAtMost(500); prefs.edit().putInt("red_light_camera_warning_metres", cameraWarning).apply() }) { Text("+50") }
-                            }
-                        }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Hard braking: %.2f g".format(Locale.CANADA, hardBrakeThresholdG))
-                            Row {
-                                TextButton(onClick = {
-                                    hardBrakeThresholdG = (hardBrakeThresholdG - 0.05f).coerceAtLeast(0.15f)
-                                    prefs.edit().putFloat("hard_brake_threshold_g", hardBrakeThresholdG).apply()
-                                }) { Text("−") }
-                                TextButton(onClick = {
-                                    hardBrakeThresholdG = (hardBrakeThresholdG + 0.05f).coerceAtMost(0.60f)
-                                    prefs.edit().putFloat("hard_brake_threshold_g", hardBrakeThresholdG).apply()
-                                }) { Text("+") }
-                            }
-                        }
-                        Text("0.30 g is the starting calibration. Compare Drive Buddy events with Ajusto and tune this over time.", style = MaterialTheme.typography.bodySmall)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Speed tolerance: $toleranceSpeed +$toleranceValue")
-                            Row {
-                                TextButton(onClick = {
-                                    toleranceSpeed = if (toleranceSpeed >= 110) 40 else toleranceSpeed + 10
-                                    toleranceValue = prefs.getInt("speed_tolerance_$toleranceSpeed", if (toleranceSpeed >= 100) 9 else 8)
-                                }) { Text("Speed") }
-                                TextButton(onClick = { toleranceValue = (toleranceValue - 1).coerceAtLeast(0); prefs.edit().putInt("speed_tolerance_$toleranceSpeed", toleranceValue).apply() }) { Text("−") }
-                                TextButton(onClick = { toleranceValue = (toleranceValue + 1).coerceAtMost(20); prefs.edit().putInt("speed_tolerance_$toleranceSpeed", toleranceValue).apply() }) { Text("+") }
-                            }
-                        }
-                        } // scrollable settings content
                     }
                     if (driverAlert?.kind == "red_light_camera_remove_available" && driverAlert?.markerId != null) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

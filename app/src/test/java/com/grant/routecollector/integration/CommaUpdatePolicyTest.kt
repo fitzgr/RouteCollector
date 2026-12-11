@@ -11,7 +11,10 @@ class CommaUpdatePolicyTest {
         val signer = org.bouncycastle.crypto.signers.Ed25519Signer()
         signer.init(true, privateKey)
         signer.update(message, 0, message.size)
-        val signature = signer.generateSignature()
+        val raw = signer.generateSignature()
+        val algorithm = "ssh-ed25519".toByteArray(Charsets.US_ASCII)
+        val signature = java.nio.ByteBuffer.allocate(4 + algorithm.size + 4 + raw.size)
+            .putInt(algorithm.size).put(algorithm).putInt(raw.size).put(raw).array()
         fun verify(data: ByteArray): Boolean {
             val verifier = com.jcraft.jsch.bc.SignatureEd25519()
             verifier.init()

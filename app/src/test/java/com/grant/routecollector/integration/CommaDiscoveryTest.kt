@@ -13,6 +13,20 @@ class CommaDiscoveryTest {
             assertFalse(name, CommaDiscovery.hotspotInterfaceName(name))
         }
     }
+    @Test fun samsungManagedSoftwareWlanIsEligibleButOtherManagedNetworksAreNot() {
+        assertTrue(CommaDiscovery.eligibleInterface("swlan0", true, false, true))
+        assertTrue(CommaDiscovery.samsungManagedHotspot("swlan0", true))
+        assertFalse(CommaDiscovery.eligibleInterface("swlan0", false, false, true))
+        assertFalse(CommaDiscovery.eligibleInterface("swlan0", true, true, true))
+        assertFalse(CommaDiscovery.eligibleInterface("wlan0", true, false, true))
+        assertFalse(CommaDiscovery.eligibleInterface("rmnet_data0", true, false, true))
+        assertFalse(CommaDiscovery.eligibleInterface("tun0", true, false, true))
+        val peers = CommaDiscovery.candidates("10.215.116.89", 24)
+        assertEquals(253, peers.size)
+        assertTrue("10.215.116.59" in peers)
+        assertFalse("10.215.116.89" in peers)
+        assertFalse("10.215.16.59" in peers)
+    }
     @Test fun onlyLocalReceiverUrls() {
         assertEquals("10.217.130.59", CommaDiscovery.configuredHost("http://10.217.130.59:8765/v1/advisory"))
         assertNull(CommaDiscovery.configuredHost("http://8.8.8.8:8765/v1/advisory"))

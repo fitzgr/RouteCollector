@@ -47,28 +47,47 @@ internal object CommaDiscovery {
     internal fun hotspotInterfaceName(name: String): Boolean =
         name.matches(Regex("(?i)(wlan|swlan|softap|ap|wifi|wlp|wlan_ap|ap_br|br_ap|bridge|br)[a-z0-9_]*"))
 
+    // Samsung can register its software WLAN hotspot as an Android-managed
+    // network. Only that narrowly named interface may use the fallback; the
+    // caller has explicitly enabled trusted phone-hotspot discovery.
+    internal fun samsungManagedHotspot(name: String, managed: Boolean): Boolean =
+        managed && name.matches(Regex("(?i)swlan[0-9]+"))
+
+    internal fun eligibleInterface(name: String, up: Boolean, loopback: Boolean, managed: Boolean): Boolean =
+        up && !loopback && hotspotInterfaceName(name) && (!managed || samsungManagedHotspot(name, managed))
+
     private data class HotspotScan(val peers: List<String>, val diagnostics: String)
 
     private fun hotspotPeers(context: Context): HotspotScan {
         val cm = context.getSystemService(ConnectivityManager::class.java)
-        // Exclude all Android-managed upstream interfaces, not merely Wi-Fi clients.
+        // Exclude Android-managed interfaces by default. Samsung software WLAN
+        // may be listed here even when hosting the explicitly trusted hotspot.
         val upstream = cm.allNetworks.mapNotNull { network ->
             cm.getLinkProperties(network)?.interfaceName
         }.toSet()
         val notes = mutableListOf("Android-managed interfaces: " + upstream.sorted().joinToString().ifEmpty { "(none)" })
         val peers = mutableListOf<String>()
+        val samsungFallback = mutableListOf<String>()
         val interfaces = NetworkInterface.getNetworkInterfaces()?.let { Collections.list(it) }.orEmpty()
         for (iface in interfaces) {
-            val eligible = iface.isUp && !iface.isLoopback && iface.name !in upstream &&
-                hotspotInterfaceName(iface.name)
+            val managed = iface.name in upstream
+            val eligible = eligibleInterface(iface.name, iface.isUp, iface.isLoopback, managed)
+            val fallback = samsungManagedHotspot(iface.name, managed)
             val addresses = iface.interfaceAddresses.mapNotNull { a ->
                 val addr = a.address as? Inet4Address ?: return@mapNotNull null
                 val host = addr.hostAddress ?: return@mapNotNull null
                 val prefix = a.networkPrefixLength.toInt()
-                if (eligible) peers += candidates(host, prefix)
+                if (eligible) {
+                    if (fallback) samsungFallback += candidates(host, prefix)
+                    else peers += candidates(host, prefix)
+                }
                 "$host/$prefix"
             }
             notes += "${iface.name}: up=${iface.isUp}, upstream=${iface.name in upstream}, eligible=$eligible, IPv4=${addresses.joinToString().ifEmpty { "(none)" }}"
+        }
+        if (peers.isEmpty() && samsungFallback.isNotEmpty()) {
+            notes += "Using Samsung managed software WLAN fallback (trusted hotspot)."
+            peers += samsungFallback
         }
         val unique = peers.distinct()
         notes += "Candidate count: ${unique.size}"

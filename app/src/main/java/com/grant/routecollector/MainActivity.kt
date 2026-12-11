@@ -43,7 +43,7 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.background
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.border
 import androidx.compose.ui.Alignment
@@ -1046,8 +1046,16 @@ private fun RouteCollectorScreen() {
             // automatically receives whatever screen space remains.
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Drive Buddy", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("Drive Buddy", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f, fill = false))
+                            Icon(
+                                painter = painterResource(if (commaConnected) R.drawable.ic_comma_connected else R.drawable.ic_comma_disconnected),
+                                contentDescription = if (commaConnected) "Comma 4 connected" else "Comma 4 disconnected",
+                                tint = if (commaConnected) Color(0xFF2EAD52) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(25.dp)
+                            )
+                        }
                         Text(BuildConfig.GIT_COMMIT_SHORT, style = MaterialTheme.typography.labelSmall)
                         Button(onClick = {
                             if (activeDriveId == null) scope.launch {
@@ -1064,10 +1072,7 @@ private fun RouteCollectorScreen() {
                         }, modifier = Modifier.height(34.dp), colors = ButtonDefaults.buttonColors(containerColor = if (activeDriveId == null) Color(0xFFDDEEDD) else Color(0xFFF4C7C3), contentColor = Color(0xFF263238)), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text(if (activeDriveId == null) "▶ Start" else "■ Stop", style = MaterialTheme.typography.bodySmall) }
                         Button(onClick = { showHistory = true }, modifier = Modifier.height(34.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE0E0E0), contentColor = Color(0xFF37474F)), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("History", style = MaterialTheme.typography.bodySmall) }
                         TextButton(onClick = { showSettings = !showSettings },
-                            modifier = Modifier.size(34.dp).then(
-                                if (commaConnected) Modifier.border(2.dp, Color(0xFF2EAD52), CircleShape)
-                                else Modifier
-                            ).semantics { contentDescription = if (commaConnected) "Settings, Comma connected" else "Settings, Comma not connected" },
+                            modifier = Modifier.size(34.dp).semantics { contentDescription = "Settings" },
                             contentPadding = PaddingValues(0.dp)) { Text("\u2699") }
                     }
                     if (recentZones.isNotEmpty()) {

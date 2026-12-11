@@ -30,6 +30,31 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+internal val blindspotTelemetryFields = linkedMapOf(
+    "leftBlindspot" to "Left blind spot (combined)",
+    "rightBlindspot" to "Right blind spot (combined)",
+    "leftAdjacent" to "Left adjacent",
+    "leftApproaching" to "Left approaching",
+    "rightAdjacent" to "Right adjacent",
+    "rightApproaching" to "Right approaching",
+    "bsmAdjacentEnabled" to "Adjacent detection enabled",
+    "bsmApproachingEnabled" to "Approaching detection enabled",
+)
+
+internal fun blindspotTelemetryValue(fields: Map<String, String>, field: String): String {
+    val enableField = when (field) {
+        "leftAdjacent", "rightAdjacent" -> "bsmAdjacentEnabled"
+        "leftApproaching", "rightApproaching" -> "bsmApproachingEnabled"
+        else -> null
+    }
+    if (enableField != null && fields[enableField] != "true") return "Unavailable"
+    return when (fields[field]) {
+        "true" -> if (field.startsWith("bsm")) "Enabled" else "Detected (true)"
+        "false" -> if (field.startsWith("bsm")) "Disabled" else "Not detected (false)"
+        else -> "Unavailable"
+    }
+}
+
 internal val telemetryPilotSignals = listOf(
     Triple("vEgo", "Vehicle speed", "km/h"),
     Triple("aEgo", "Acceleration", "m/s²"),
@@ -89,7 +114,9 @@ internal fun TelemetryStreamsScreen(endpoint: String, token: String, onClose: ()
                                             sample.copy(fields = telemetryPilotSignals.mapNotNull { (field) ->
                                                 sample.fields[field]?.takeIf { it.toDoubleOrNull()?.isFinite() == true }
                                                     ?.let { field to it }
-                                            }.toMap())
+                                            }.toMap() + sample.fields.filter { (key, value) ->
+                                                key in blindspotTelemetryFields && (value == "true" || value == "false")
+                                            })
                                         }
                                     } else client.readControlsTelemetry()
                                 }
@@ -204,6 +231,11 @@ internal fun TelemetryStreamsScreen(endpoint: String, token: String, onClose: ()
                                 }
                                 Text("$label ($field)", style = MaterialTheme.typography.labelLarge)
                                 Text(value, style = MaterialTheme.typography.bodyLarge)
+                            }
+                            items(blindspotTelemetryFields.entries.toList()) { (field, label) ->
+                                Text(label, style = MaterialTheme.typography.labelLarge)
+                                Text(blindspotTelemetryValue(if (active) console?.latest?.fields.orEmpty() else emptyMap(), field),
+                                    style = MaterialTheme.typography.bodyLarge)
                             }
                             if (active) console?.latest?.let { latest ->
                                 item {

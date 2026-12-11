@@ -19,6 +19,16 @@ class TelemetryStreamCatalogueTest {
         assertTrue(console.renderedEvents().first().endsWith("vEgo=12.5"))
     }
 
+    @Test fun blindspotReadingsNeverTreatMissingOrDisabledRadarAsClear() {
+        val sample = mapOf("leftAdjacent" to "false", "rightApproaching" to "true",
+            "bsmAdjacentEnabled" to "false", "bsmApproachingEnabled" to "true")
+        assertEquals("Unavailable", blindspotTelemetryValue(sample, "leftAdjacent"))
+        assertEquals("Detected (true)", blindspotTelemetryValue(sample, "rightApproaching"))
+        assertEquals("Unavailable", blindspotTelemetryValue(sample, "leftApproaching"))
+        assertEquals("Not detected (false)", blindspotTelemetryValue(sample + ("bsmAdjacentEnabled" to "true"), "leftAdjacent"))
+        assertTrue(catalogue.fieldsFor("carState").containsAll(blindspotTelemetryFields.keys))
+    }
+
     @Test fun mainTabsKeepTheirRequestedOrder() {
         assertEquals(
             listOf("carState", "controlsState", "radarState", "modelV2", "liveLocationKalman", "navInstruction"),

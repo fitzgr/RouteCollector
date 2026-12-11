@@ -33,7 +33,8 @@ internal object TelemetryStreamCatalogue {
             "vEgo", "aEgo", "standstill", "brakePressed", "gasPressed", "steeringPressed",
             "steeringAngleDeg", "steerFaultTemporary", "steerFaultPermanent", "gearShifter",
             "doorOpen", "seatbeltUnlatched", "leftBlinker", "rightBlinker", "leftBlindspot",
-            "rightBlindspot", "stockAeb", "stockFcw", "canValid", "cruiseState.enabled",
+            "rightBlindspot", "leftAdjacent", "leftApproaching", "rightAdjacent", "rightApproaching",
+            "bsmAdjacentEnabled", "bsmApproachingEnabled", "stockAeb", "stockFcw", "canValid", "cruiseState.enabled",
         ),
         "controlsState" to listOf(
             "state", "enabled", "active", "longControlState", "vCruise", "alertText1",

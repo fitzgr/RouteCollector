@@ -110,6 +110,14 @@ internal fun LiveVehicleTelemetryScreen(endpoint: String, token: String, onClose
                         Text(if (paused) "Resume" else "Pause")
                     }
                 }
+                Text("Toyota blind-spot radar", style = MaterialTheme.typography.labelLarge)
+                val liveFields = if (!paused && status == "Live") entries.firstOrNull()?.fields.orEmpty() else emptyMap()
+                for ((field, label) in blindspotTelemetryFields.filterKeys { it in setOf("leftAdjacent", "leftApproaching", "rightAdjacent", "rightApproaching") }) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(label, style = MaterialTheme.typography.bodySmall)
+                        Text(blindspotTelemetryValue(liveFields, field), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
                 Text("Read-only telemetry log", style = MaterialTheme.typography.labelLarge)
                 val query = filter.trim()
                 val lines = entries.mapNotNull { snapshot ->

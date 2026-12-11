@@ -80,6 +80,8 @@ import com.grant.routecollector.service.DriveTrackingService
 import com.grant.routecollector.service.RouteMarkerMapOverlayService
 import com.grant.routecollector.ui.RouteMap
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import java.util.UUID
 import java.text.DateFormat
@@ -315,7 +317,12 @@ private fun RouteCollectorScreen() {
     val markers by markersFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val allMarkersFlow = remember(dao) { dao.observeAllMarkers() }
     val allMarkers by allMarkersFlow.collectAsStateWithLifecycle(initialValue = emptyList())
-    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
+    var locationPermissionGranted by remember {
+        mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED)
+    }
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        locationPermissionGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    }
     val postedSpeed by TrackingState.currentPostedSpeed.collectAsStateWithLifecycle()
     val actualSpeed by TrackingState.latestSpeedKph.collectAsStateWithLifecycle()
     val liveSpeed by TrackingState.liveSpeed.collectAsStateWithLifecycle()
@@ -668,8 +675,52 @@ private fun RouteCollectorScreen() {
         TrackingState.completedDriveId.value = null
     }
 
-    DisposableEffect(activeDriveId, autoStartArmed) {
-        if (activeDriveId != null || !autoStartArmed ||
+    // One guarded path for manual, GPS and Comma starts. Hold the guard until
+    // the foreground tracking service acknowledges the new drive.
+    fun startDrive(title: String? = null, automatic: Boolean = false) {
+        if (autoStartInProgress || TrackingState.activeDriveId.value != null ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED ||
+            !discoveryLifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) ||
+            (automatic && !autoStartArmed)) return
+        autoStartInProgress = true
+        scope.launch {
+            try {
+                val drive = if (title == null) DriveEntity(startedAt = System.currentTimeMillis())
+                    else DriveEntity(startedAt = System.currentTimeMillis(), title = title)
+                val id = dao.insertDrive(drive)
+                dao.pruneOldDrives(10)
+                selectedHistoryDriveId = null
+                ContextCompat.startForegroundService(context, Intent(context, DriveTrackingService::class.java).apply {
+                    action = DriveTrackingService.ACTION_START
+                    putExtra(DriveTrackingService.EXTRA_DRIVE_ID, id)
+                })
+                val started = withTimeoutOrNull(10_000L) {
+                    TrackingState.activeDriveId.first { it == id }
+                } != null
+                if (started && automatic) {
+                    TrackingState.postDriverAlert("Drive detected - recording started", kind = "auto_start")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.e("DriveBuddy", "Could not start drive recording", e)
+                TrackingState.postDriverAlert("Could not start drive recording", kind = "auto_start_error")
+            } finally {
+                autoStartInProgress = false
+            }
+        }
+    }
+
+    // Trigger on a fresh connection, not every telemetry sample or every time
+    // an existing drive ends. The manual Stop switch still disarms auto-start.
+    LaunchedEffect(commaConnected, autoStartArmed, locationPermissionGranted) {
+        if (commaConnected && autoStartArmed && locationPermissionGranted) {
+            startDrive(title = "Auto-detected drive (Comma)", automatic = true)
+        }
+    }
+
+    DisposableEffect(activeDriveId, autoStartArmed, locationPermissionGranted) {
+        if (activeDriveId != null || !autoStartArmed || !locationPermissionGranted ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             onDispose { }
         } else {
@@ -696,18 +747,7 @@ private fun RouteCollectorScreen() {
                     if (speedKph >= 10f && motionRecent) {
                         if (speedSince == 0L) speedSince = now
                         if (now - speedSince >= 4_000L) {
-                            autoStartInProgress = true
-                            scope.launch {
-                                val id = dao.insertDrive(DriveEntity(startedAt = System.currentTimeMillis(), title = "Auto-detected drive"))
-                                dao.pruneOldDrives(10)
-                                selectedHistoryDriveId = null
-                                ContextCompat.startForegroundService(context, Intent(context, DriveTrackingService::class.java).apply {
-                                    action = DriveTrackingService.ACTION_START
-                                    putExtra(DriveTrackingService.EXTRA_DRIVE_ID, id)
-                                })
-                                TrackingState.postDriverAlert("Drive detected — recording started", kind = "auto_start")
-                                autoStartInProgress = false
-                            }
+                            startDrive(title = "Auto-detected drive", automatic = true)
                         }
                     } else speedSince = 0L
                 }
@@ -1058,11 +1098,9 @@ private fun RouteCollectorScreen() {
                         }
                         Text(BuildConfig.GIT_COMMIT_SHORT, style = MaterialTheme.typography.labelSmall)
                         Button(onClick = {
-                            if (activeDriveId == null) scope.launch {
+                            if (TrackingState.activeDriveId.value == null) {
                                 autoStartArmed = true
-                                val id = dao.insertDrive(DriveEntity(startedAt = System.currentTimeMillis()))
-                                dao.pruneOldDrives(10); selectedHistoryDriveId = null
-                                ContextCompat.startForegroundService(context, Intent(context, DriveTrackingService::class.java).apply { action = DriveTrackingService.ACTION_START; putExtra(DriveTrackingService.EXTRA_DRIVE_ID, id) })
+                                startDrive()
                             } else {
                                 autoStartArmed = false
                                 context.startService(Intent(context, DriveTrackingService::class.java).apply { action = DriveTrackingService.ACTION_STOP })

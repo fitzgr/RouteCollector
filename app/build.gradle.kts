@@ -69,4 +69,5 @@ dependencies {
 
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("com.github.mwiede:jsch:2.28.8")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.86")
 }

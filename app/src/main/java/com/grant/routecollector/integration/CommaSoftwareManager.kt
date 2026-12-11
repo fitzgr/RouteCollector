@@ -128,6 +128,7 @@ internal class CommaSoftwareManager(context: Context) {
                 .takeIf { prefs.getString("fingerprint", null) == pin }
             val algorithms = (listOfNotNull(savedAlgorithm) + CommaUpdatePolicy.hostKeyAlgorithms).distinct()
                 .filter { it in CommaUpdatePolicy.hostKeyAlgorithms }
+            val failures = mutableListOf<String>()
             var lastError: JSchException? = null
             for (algorithm in algorithms) {
                 matched = false
@@ -136,6 +137,8 @@ internal class CommaSoftwareManager(context: Context) {
                 attempt.setConfig("StrictHostKeyChecking", "yes")
                 attempt.setConfig("PreferredAuthentications", "publickey")
                 attempt.setConfig("server_host_key", algorithm)
+                // Use JSch's lightweight BC implementation instead of Android's JCA EdDSA provider.
+                attempt.setConfig("ssh-ed25519", "com.jcraft.jsch.bc.SignatureEd25519")
                 attempt.setServerAliveInterval(5_000)
                 try {
                     attempt.connect(10_000)
@@ -146,6 +149,7 @@ internal class CommaSoftwareManager(context: Context) {
                 } catch (e: JSchException) {
                     attempt.disconnect()
                     lastError = e
+                    failures += algorithm + ": " + e.message.orEmpty().take(180)
                     val negotiationFailed = e is JSchAlgoNegoFailException ||
                         e.message.orEmpty().contains("There are not any available sig algorithm", ignoreCase = true)
                     if (!CommaUpdatePolicy.retryHostKey(matched, rejected, negotiationFailed)) throw e
@@ -157,7 +161,8 @@ internal class CommaSoftwareManager(context: Context) {
             val connected = session ?: error(
                 "No supported SSH host key matches your verified fingerprint. " +
                     "Observed (unverified): " + observed.joinToString(", ") +
-                    ". " + (lastError?.message ?: "No supported host key algorithm")
+                    ". Attempts: " + failures.joinToString("; ") + ". " +
+                    (lastError?.message ?: "No supported host key algorithm")
             )
             val channel = connected.openChannel("exec") as ChannelExec
             val stderr = ByteArrayOutputStream()

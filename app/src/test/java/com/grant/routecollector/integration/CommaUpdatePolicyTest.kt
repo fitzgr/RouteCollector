@@ -5,6 +5,24 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CommaUpdatePolicyTest {
+    @Test fun bundledEd25519VerifierAcceptsValidAndRejectsTamperedSignatures() {
+        val privateKey = org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters(java.security.SecureRandom())
+        val message = "Drive Buddy SSH host key".toByteArray()
+        val signer = org.bouncycastle.crypto.signers.Ed25519Signer()
+        signer.init(true, privateKey)
+        signer.update(message, 0, message.size)
+        val signature = signer.generateSignature()
+        fun verify(data: ByteArray): Boolean {
+            val verifier = com.jcraft.jsch.bc.SignatureEd25519()
+            verifier.init()
+            verifier.setPubKey(privateKey.generatePublicKey().encoded)
+            verifier.update(data)
+            return verifier.verify(signature)
+        }
+        assertTrue(verify(message))
+        assertFalse(verify("tampered".toByteArray()))
+    }
+
     @Test fun hostKeyRetriesNeverBypassPinOrRetryAuthentication() {
         assertTrue(CommaUpdatePolicy.retryHostKey(false, true, false))
         assertTrue(CommaUpdatePolicy.retryHostKey(false, false, true))

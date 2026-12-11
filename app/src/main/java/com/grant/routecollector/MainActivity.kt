@@ -73,6 +73,7 @@ import com.grant.routecollector.integration.DriveBuddyShadowClient
 import com.grant.routecollector.integration.TomTomTraffic
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.grant.routecollector.data.*
 import com.grant.routecollector.service.CollectorOverlayService
 import com.grant.routecollector.service.DriveTrackingService
@@ -469,6 +470,37 @@ private fun RouteCollectorScreen() {
     }
     var shadowEndpoint by remember { mutableStateOf(shadowPrefs.getString("endpoint", "") ?: "") }
     var shadowToken by remember { mutableStateOf(shadowPrefs.getString("token", "") ?: "") }
+    var autoDiscover by remember { mutableStateOf(shadowPrefs.getBoolean("auto_discover", false)) }
+    var discoveryStatus by remember { mutableStateOf("Automatic discovery off") }
+    var discoveryRevision by remember { mutableIntStateOf(0) }
+    var discoveryLog by remember { mutableStateOf<List<String>>(emptyList()) }
+    val discoveryLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(autoDiscover, shadowEndpoint, shadowToken, discoveryRevision, discoveryLifecycle) {
+        if (!BuildConfig.DEBUG || !autoDiscover) return@LaunchedEffect
+        discoveryLifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            delay(1000)
+            while (true) {
+                val result = com.grant.routecollector.integration.CommaDiscovery.find(
+                    context, shadowEndpoint.trim(), shadowToken
+                )
+                if (result.status != discoveryStatus || discoveryLog.isEmpty()) {
+                    discoveryLog = (discoveryLog + (DateFormat.getTimeInstance().format(Date()) +
+                        "  " + result.status)).takeLast(30)
+                }
+                discoveryStatus = result.status
+                if (result.endpoint != null && result.endpoint != shadowEndpoint.trim()) {
+                    // Never silently retarget outgoing advisory messages.
+                    shadowEnabled = false
+                    shadowEndpoint = result.endpoint
+                    shadowPrefs.edit().putString("endpoint", result.endpoint)
+                        .putBoolean("enabled", false).apply()
+                    TrackingState.shadowSettingsRevision.value += 1
+                }
+                delay(if (result.endpoint != null) 15000L else 30000L)
+            }
+        }
+    }
+
     var tomTomKey by remember { mutableStateOf(TomTomTraffic.key(context)) }
     var tomTomEnabled by remember { mutableStateOf(TomTomTraffic.enabled(context)) }
     val tomTomStatus by TrackingState.tomTomStatus.collectAsStateWithLifecycle()
@@ -1291,6 +1323,38 @@ private fun RouteCollectorScreen() {
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Auto discover Comma (trusted hotspot)", Modifier.weight(1f))
+                                Switch(checked = autoDiscover, onCheckedChange = {
+                                    autoDiscover = it
+                                    shadowPrefs.edit().putBoolean("auto_discover", it).apply()
+                                    if (!it) discoveryStatus = "Automatic discovery off"
+                                })
+                            }
+                            Text("Uses the local hotspot only. Turn off to keep a manual URL. Enable only on your private hotspot; the existing HTTP token is not encrypted.",
+                                style = MaterialTheme.typography.bodySmall)
+                            OutlinedButton(onClick = {
+                                autoDiscover = true
+                                shadowPrefs.edit().putBoolean("auto_discover", true).apply()
+                                discoveryStatus = "Searching for Comma..."
+                                discoveryRevision += 1
+                            }) { Text("Auto Discover Comma") }
+                            Text(discoveryStatus, style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = {
+                                try {
+                                    context.startActivity(Intent("android.settings.TETHER_SETTINGS"))
+                                } catch (_: Exception) {
+                                    context.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS))
+                                }
+                            }) { Text("Open Hotspot Settings") }
+                            if (discoveryLog.isNotEmpty()) {
+                                Text(discoveryLog.joinToString("\n"), style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.fillMaxWidth().heightIn(max = 120.dp).verticalScroll(rememberScrollState()))
+                                TextButton(onClick = {
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    clipboard.setPrimaryClip(ClipData.newPlainText("Comma discovery", discoveryLog.joinToString("\n")))
+                                }) { Text("Copy discovery diagnostics") }
+                            }
                             OutlinedTextField(
                                 value = shadowToken,
                                 onValueChange = { value ->

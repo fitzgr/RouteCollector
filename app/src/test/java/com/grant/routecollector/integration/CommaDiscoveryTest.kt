@@ -5,6 +5,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CommaDiscoveryTest {
+    @Test fun recognizesSamsungAndBridgedHotspotNames() {
+        for (name in listOf("wlan1", "swlan0", "ap0", "ap_br0", "br_ap0", "bridge0")) {
+            assertTrue(name, CommaDiscovery.hotspotInterfaceName(name))
+        }
+        for (name in listOf("rmnet_data0", "tun0", "lo", "eth0")) {
+            assertFalse(name, CommaDiscovery.hotspotInterfaceName(name))
+        }
+    }
     @Test fun onlyLocalReceiverUrls() {
         assertEquals("10.217.130.59", CommaDiscovery.configuredHost("http://10.217.130.59:8765/v1/advisory"))
         assertNull(CommaDiscovery.configuredHost("http://8.8.8.8:8765/v1/advisory"))

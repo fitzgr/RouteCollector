@@ -474,7 +474,29 @@ private fun RouteCollectorScreen() {
     var discoveryStatus by remember { mutableStateOf("Automatic discovery off") }
     var discoveryRevision by remember { mutableIntStateOf(0) }
     var discoveryLog by remember { mutableStateOf<List<String>>(emptyList()) }
+    var discoveryDetails by remember { mutableStateOf("") }
+    var commaConnected by remember(shadowEndpoint, shadowToken) { mutableStateOf(false) }
     val discoveryLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(shadowEndpoint, shadowToken, discoveryLifecycle) {
+        commaConnected = false
+        val endpoint = shadowEndpoint.trim()
+        if (!BuildConfig.DEBUG || !endpoint.endsWith("/v1/advisory") ||
+            !(endpoint.startsWith("http://") || endpoint.startsWith("https://")) || shadowToken.length < 16) return@LaunchedEffect
+        discoveryLifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            try {
+                val client = DriveBuddyShadowClient(endpoint, shadowToken)
+                while (true) {
+                    val snapshot = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        try { client.readTelemetry() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+                    }
+                    commaConnected = snapshot?.isFresh(System.currentTimeMillis()) == true
+                    delay(1000L)
+                }
+            } finally {
+                commaConnected = false
+            }
+        }
+    }
     LaunchedEffect(autoDiscover, shadowEndpoint, shadowToken, discoveryRevision, discoveryLifecycle) {
         if (!BuildConfig.DEBUG || !autoDiscover) return@LaunchedEffect
         discoveryLifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
@@ -488,6 +510,7 @@ private fun RouteCollectorScreen() {
                         "  " + result.status)).takeLast(30)
                 }
                 discoveryStatus = result.status
+                discoveryDetails = result.diagnostics
                 if (result.endpoint != null && result.endpoint != shadowEndpoint.trim()) {
                     // Never silently retarget outgoing advisory messages.
                     shadowEnabled = false
@@ -1037,7 +1060,12 @@ private fun RouteCollectorScreen() {
                             }
                         }, modifier = Modifier.height(34.dp), colors = ButtonDefaults.buttonColors(containerColor = if (activeDriveId == null) Color(0xFFDDEEDD) else Color(0xFFF4C7C3), contentColor = Color(0xFF263238)), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text(if (activeDriveId == null) "▶ Start" else "■ Stop", style = MaterialTheme.typography.bodySmall) }
                         Button(onClick = { showHistory = true }, modifier = Modifier.height(34.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE0E0E0), contentColor = Color(0xFF37474F)), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("History", style = MaterialTheme.typography.bodySmall) }
-                        TextButton(onClick = { showSettings = !showSettings }, modifier = Modifier.height(34.dp), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) { Text("⚙") }
+                        TextButton(onClick = { showSettings = !showSettings },
+                            modifier = Modifier.size(34.dp).then(
+                                if (commaConnected) Modifier.border(2.dp, Color(0xFF2EAD52), CircleShape)
+                                else Modifier
+                            ).semantics { contentDescription = if (commaConnected) "Settings, Comma connected" else "Settings, Comma not connected" },
+                            contentPadding = PaddingValues(0.dp)) { Text("\u2699") }
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(
@@ -1348,11 +1376,11 @@ private fun RouteCollectorScreen() {
                                 }
                             }) { Text("Open Hotspot Settings") }
                             if (discoveryLog.isNotEmpty()) {
-                                Text(discoveryLog.joinToString("\n"), style = MaterialTheme.typography.bodySmall,
+                                Text((discoveryLog + discoveryDetails).joinToString("\n"), style = MaterialTheme.typography.bodySmall,
                                     modifier = Modifier.fillMaxWidth().heightIn(max = 120.dp).verticalScroll(rememberScrollState()))
                                 TextButton(onClick = {
                                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    clipboard.setPrimaryClip(ClipData.newPlainText("Comma discovery", discoveryLog.joinToString("\n")))
+                                    clipboard.setPrimaryClip(ClipData.newPlainText("Comma discovery", (discoveryLog + discoveryDetails).joinToString("\n")))
                                 }) { Text("Copy discovery diagnostics") }
                             }
                             OutlinedTextField(

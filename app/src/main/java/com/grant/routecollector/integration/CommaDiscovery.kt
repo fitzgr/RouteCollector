@@ -2,7 +2,6 @@ package com.grant.routecollector.integration
 
 import android.content.Context
 import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -19,7 +18,7 @@ import java.util.Collections
 
 /** Read-only discovery for an explicitly trusted phone-hosted hotspot. */
 internal object CommaDiscovery {
-    data class Result(val endpoint: String?, val status: String)
+    data class Result(val endpoint: String?, val status: String, val diagnostics: String = "")
     private const val port = 8765
     private const val path = "/v1/advisory"
 
@@ -45,22 +44,39 @@ internal object CommaDiscovery {
             u.userInfo == null && u.query == null && u.fragment == null && privateV4(it) }
     }.getOrNull()
 
-    private fun hotspotPeers(context: Context): List<String> {
+    internal fun hotspotInterfaceName(name: String): Boolean =
+        name.matches(Regex("(?i)(wlan|swlan|softap|ap|wifi|wlp|wlan_ap|ap_br|br_ap|bridge|br)[a-z0-9_]*"))
+
+    private data class HotspotScan(val peers: List<String>, val diagnostics: String)
+
+    private fun hotspotPeers(context: Context): HotspotScan {
         val cm = context.getSystemService(ConnectivityManager::class.java)
-        // Do not enumerate a connected Wi-Fi client's LAN, VPN, or cellular interfaces.
-        val wifiClients = cm.allNetworks.mapNotNull { network ->
-            if (cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true)
-                cm.getLinkProperties(network)?.interfaceName else null
+        // Exclude all Android-managed upstream interfaces, not merely Wi-Fi clients.
+        val upstream = cm.allNetworks.mapNotNull { network ->
+            cm.getLinkProperties(network)?.interfaceName
         }.toSet()
-        return Collections.list(NetworkInterface.getNetworkInterfaces()).filter {
-            it.isUp && !it.isLoopback && it.name !in wifiClients &&
-                it.name.matches(Regex("(?i)(wlan|swlan|softap|ap|wifi|wlp)[a-z0-9_]*"))
-        }.flatMap { iface ->
-            iface.interfaceAddresses.flatMap address@ { a ->
-                val addr = a.address as? Inet4Address ?: return@address emptyList()
-                candidates(addr.hostAddress ?: "", a.networkPrefixLength.toInt())
+        val notes = mutableListOf("Android-managed interfaces: " + upstream.sorted().joinToString().ifEmpty { "(none)" })
+        val peers = mutableListOf<String>()
+        val interfaces = NetworkInterface.getNetworkInterfaces()?.let { Collections.list(it) }.orEmpty()
+        for (iface in interfaces) {
+            val eligible = iface.isUp && !iface.isLoopback && iface.name !in upstream &&
+                hotspotInterfaceName(iface.name)
+            val addresses = iface.interfaceAddresses.mapNotNull { a ->
+                val addr = a.address as? Inet4Address ?: return@mapNotNull null
+                val host = addr.hostAddress ?: return@mapNotNull null
+                val prefix = a.networkPrefixLength.toInt()
+                if (eligible) peers += candidates(host, prefix)
+                "$host/$prefix"
             }
-        }.distinct().take(254)
+            notes += "${iface.name}: up=${iface.isUp}, upstream=${iface.name in upstream}, eligible=$eligible, IPv4=${addresses.joinToString().ifEmpty { "(none)" }}"
+        }
+        val unique = peers.distinct()
+        notes += "Candidate count: ${unique.size}"
+        if (unique.size > 254) {
+            notes += "Multiple or oversized hotspot ranges; no scan performed."
+            return HotspotScan(emptyList(), notes.joinToString("\n"))
+        }
+        return HotspotScan(unique, notes.joinToString("\n"))
     }
 
     private fun request(host: String, token: String?, timeout: Int): Pair<Int, JSONObject>? = runCatching {
@@ -105,11 +121,14 @@ internal object CommaDiscovery {
     suspend fun find(context: Context, endpoint: String, token: String): Result = withContext(Dispatchers.IO) {
         val saved = configuredHost(endpoint) ?: return@withContext Result(null, "Enter a local HTTP receiver URL on port 8765.")
         if (token.length < 16) return@withContext Result(null, "Enter the receiver token.")
-        val peers = runCatching { hotspotPeers(context) }.getOrDefault(emptyList())
-        if (peers.isEmpty()) return@withContext Result(null, "No supported hotspot interface detected. Check Mobile Hotspot or use the manual URL.")
+        val scan = runCatching { hotspotPeers(context) }.getOrElse {
+            HotspotScan(emptyList(), "Interface enumeration failed: ${it.javaClass.simpleName}")
+        }
+        val peers = scan.peers
+        if (peers.isEmpty()) return@withContext Result(null, "No supported hotspot interface detected. Copy discovery diagnostics or use the manual URL.", scan.diagnostics)
         if (saved in peers && receiverSignature(request(saved, null, 600)) &&
             verified(request(saved, token, 1000))) {
-            return@withContext Result(endpoint, "Connected: $saved (saved address)")
+            return@withContext Result(endpoint, "Connected: $saved (saved address)", scan.diagnostics)
         }
         // Probe without the token first; only authenticate a single matching candidate.
         val matches = mutableListOf<String>()
@@ -123,10 +142,10 @@ internal object CommaDiscovery {
         }
         if (matches.size != 1) return@withContext Result(null,
             if (matches.isEmpty()) "Hotspot detected; receiver not found. Check Comma Wi-Fi."
-            else "Multiple possible receivers; use manual URL.")
+            else "Multiple possible receivers; use manual URL.", scan.diagnostics)
         val found = matches.single()
         if (!verified(request(found, token, 1200)))
-            return@withContext Result(null, "Possible receiver at $found; token or schema verification failed.")
-        Result("http://$found:$port$path", "Connected: $found (auto-discovered)")
+            return@withContext Result(null, "Possible receiver at $found; token or schema verification failed.", scan.diagnostics)
+        Result("http://$found:$port$path", "Connected: $found (auto-discovered)", scan.diagnostics)
     }
 }

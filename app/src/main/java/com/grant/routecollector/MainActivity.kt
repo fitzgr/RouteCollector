@@ -493,6 +493,7 @@ private fun RouteCollectorScreen() {
     var discoveryLog by remember { mutableStateOf<List<String>>(emptyList()) }
     var discoveryDetails by remember { mutableStateOf("") }
     var commaConnected by remember(shadowEndpoint, shadowToken) { mutableStateOf(false) }
+    var commaDiscoveryVerified by remember { mutableStateOf(false) }
     var bsmSample by remember(shadowEndpoint, shadowToken) { mutableStateOf<ToyotaBsmSample?>(null) }
     var showTestIndicators by remember { mutableStateOf(false) }
     val discoveryLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
@@ -1109,9 +1110,9 @@ private fun RouteCollectorScreen() {
                         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text("Drive Buddy", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f, fill = false))
                             Icon(
-                                painter = painterResource(if (commaConnected) R.drawable.ic_comma_connected else R.drawable.ic_comma_disconnected),
-                                contentDescription = if (commaConnected) "Comma 4 connected" else "Comma 4 disconnected",
-                                tint = if (commaConnected) Color(0xFF2EAD52) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                painter = painterResource(if (commaConnected || commaDiscoveryVerified) R.drawable.ic_comma_connected else R.drawable.ic_comma_disconnected),
+                                contentDescription = when { commaConnected -> "Comma 4 connected, telemetry fresh"; commaDiscoveryVerified -> "Comma 4 connected, telemetry not verified"; autoDiscover && discoveryStatus == "Searching for Comma..." -> "Comma 4 connection checking"; else -> "Comma 4 disconnected" },
+                                tint = when { commaConnected || commaDiscoveryVerified -> Color(0xFF2EAD52); autoDiscover && discoveryStatus == "Searching for Comma..." -> Color(0xFFFFB300); else -> MaterialTheme.colorScheme.onSurfaceVariant },
                                 modifier = Modifier.size(25.dp)
                             )
                         }
@@ -1593,7 +1594,7 @@ private fun RouteCollectorScreen() {
                                 Switch(checked = autoDiscover, onCheckedChange = {
                                     autoDiscover = it
                                     shadowPrefs.edit().putBoolean("auto_discover", it).apply()
-                                    if (!it) discoveryStatus = "Automatic discovery off"
+                                    if (!it) { discoveryStatus = "Automatic discovery off"; commaDiscoveryVerified = false }
                                 })
                             }
                             Text("Uses the local hotspot only. Turn off to keep a manual URL. Enable only on your private hotspot; the existing HTTP token is not encrypted.",
@@ -1602,6 +1603,7 @@ private fun RouteCollectorScreen() {
                                 autoDiscover = true
                                 shadowPrefs.edit().putBoolean("auto_discover", true).apply()
                                 discoveryStatus = "Searching for Comma..."
+                                commaDiscoveryVerified = false
                                 discoveryRevision += 1
                             }) { Text("Auto Discover Comma") }
                             Text(discoveryStatus, style = MaterialTheme.typography.bodySmall)

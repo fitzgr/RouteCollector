@@ -1342,8 +1342,8 @@ private fun RouteCollectorScreen() {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             var speedMenu by remember { mutableStateOf(false) }
                             var typeMenu by remember { mutableStateOf(false) }
-                            Box(Modifier.weight(1f)) {
-                                OutlinedButton(onClick = { speedMenu = true }, modifier = Modifier.fillMaxWidth()) { Text("$markerSpeed km/h") }
+                            Box(Modifier.width(108.dp)) {
+                                OutlinedButton(onClick = { speedMenu = true }, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) { Text("$markerSpeed km/h", maxLines = 1) }
                                 DropdownMenu(expanded = speedMenu, onDismissRequest = { speedMenu = false }) {
                                     listOf(30,40,50,60,70,80,90,100,110).forEach { speed ->
                                         DropdownMenuItem(
@@ -1355,7 +1355,7 @@ private fun RouteCollectorScreen() {
                                 }
                             }
                             Box(Modifier.weight(1f)) {
-                                OutlinedButton(onClick = { typeMenu = true }, modifier = Modifier.fillMaxWidth()) { Text(markerType) }
+                                OutlinedButton(onClick = { typeMenu = true }, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) { Text(markerType, maxLines = 1, softWrap = false) }
                                 DropdownMenu(expanded = typeMenu, onDismissRequest = { typeMenu = false }) {
                                     listOf("Zone begins","Advance sign").forEach { type ->
                                         DropdownMenuItem(

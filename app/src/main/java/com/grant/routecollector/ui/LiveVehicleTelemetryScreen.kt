@@ -15,6 +15,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import com.grant.routecollector.integration.BlindspotSignal
 import com.grant.routecollector.integration.DriveBuddyShadowClient
 import com.grant.routecollector.integration.ReceiverBackoff
 import java.text.DateFormat
@@ -111,11 +112,13 @@ internal fun LiveVehicleTelemetryScreen(endpoint: String, token: String, onClose
                     }
                 }
                 Text("Toyota blind-spot radar", style = MaterialTheme.typography.labelLarge)
-                val liveFields = if (!paused && status == "Live") entries.firstOrNull()?.fields.orEmpty() else emptyMap()
-                for ((field, label) in blindspotTelemetryFields.filterKeys { it in setOf("leftAdjacent", "leftApproaching", "rightAdjacent", "rightApproaching") }) {
+                val indicators = liveBlindspotIndicators(
+                    entries.firstOrNull()?.toyotaBsm?.takeIf { !paused && status == "Live" }
+                )
+                for (signal in BlindspotSignal.entries) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(label, style = MaterialTheme.typography.bodySmall)
-                        Text(blindspotTelemetryValue(liveFields, field), style = MaterialTheme.typography.bodySmall)
+                        Text(signal.label, style = MaterialTheme.typography.bodySmall)
+                        Text(indicators[signal].label, style = MaterialTheme.typography.bodySmall)
                     }
                 }
                 Text("Read-only telemetry log", style = MaterialTheme.typography.labelLarge)

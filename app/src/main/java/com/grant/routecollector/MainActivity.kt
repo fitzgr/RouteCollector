@@ -28,6 +28,10 @@ import com.grant.routecollector.integration.DriveBuddyUpdater
 import com.grant.routecollector.integration.ReceiverBackoff
 import com.grant.routecollector.ui.CommaSoftwareManagerScreen
 import com.grant.routecollector.ui.LiveVehicleTelemetryScreen
+import com.grant.routecollector.ui.BlindspotEdges
+import com.grant.routecollector.ui.liveBlindspotIndicators
+import com.grant.routecollector.ui.TestBlindspotIndicators
+import com.grant.routecollector.integration.ToyotaBsmSample
 import com.grant.routecollector.ui.TelemetryStreamsScreen
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -489,6 +493,8 @@ private fun RouteCollectorScreen() {
     var discoveryLog by remember { mutableStateOf<List<String>>(emptyList()) }
     var discoveryDetails by remember { mutableStateOf("") }
     var commaConnected by remember(shadowEndpoint, shadowToken) { mutableStateOf(false) }
+    var bsmSample by remember(shadowEndpoint, shadowToken) { mutableStateOf<ToyotaBsmSample?>(null) }
+    var showTestIndicators by remember { mutableStateOf(false) }
     val discoveryLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(shadowEndpoint, shadowToken, discoveryLifecycle) {
         commaConnected = false
@@ -503,13 +509,17 @@ private fun RouteCollectorScreen() {
                         try { client.readTelemetry() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
                     }
                     commaConnected = snapshot?.isFresh(System.currentTimeMillis()) == true
+                    bsmSample = snapshot?.takeIf { commaConnected }?.toyotaBsm
                     delay(1000L)
                 }
             } finally {
+                bsmSample = null
                 commaConnected = false
             }
         }
     }
+    val liveIndicators = liveBlindspotIndicators(bsmSample)
+    if (showTestIndicators) TestBlindspotIndicators { showTestIndicators = false }
     LaunchedEffect(autoDiscover, shadowEndpoint, shadowToken, discoveryRevision, discoveryLifecycle) {
         if (!BuildConfig.DEBUG || !autoDiscover) return@LaunchedEffect
         discoveryLifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
@@ -1085,10 +1095,12 @@ private fun RouteCollectorScreen() {
     }
 
     Scaffold { padding ->
-        Column(
-            Modifier.padding(padding).padding(horizontal = 10.dp, vertical = 4.dp).fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
+        Box(Modifier.padding(padding).fillMaxSize()) {
+            BlindspotEdges(liveIndicators)
+            Column(
+                Modifier.padding(horizontal = 23.dp, vertical = 4.dp).fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
             // The collector card sizes itself to its active controls. The map below
             // automatically receives whatever screen space remains.
             Card(Modifier.fillMaxWidth()) {
@@ -1461,6 +1473,10 @@ private fun RouteCollectorScreen() {
                         }
                                                 }
                                                 "General" -> {
+                                                    OutlinedButton(onClick = {
+                                                        showSettings = false
+                                                        showTestIndicators = true
+                                                    }) { Text("Test Indicators") }
                                                     Text("General configuration", style = MaterialTheme.typography.titleMedium)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = {
@@ -1868,5 +1884,6 @@ private fun RouteCollectorScreen() {
                     )
                 }
             }
+        }
         }
     }

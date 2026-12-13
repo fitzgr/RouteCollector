@@ -30,7 +30,7 @@ internal object TelemetryStreamCatalogue {
 
     private val safetyFields = mapOf(
         "carState" to listOf(
-            "vEgo", "aEgo", "standstill", "brakePressed", "gasPressed", "steeringPressed",
+            "vEgo", "vEgoCluster", "aEgo", "standstill", "brakePressed", "gasPressed", "steeringPressed",
             "steeringAngleDeg", "steerFaultTemporary", "steerFaultPermanent", "gearShifter",
             "doorOpen", "seatbeltUnlatched", "leftBlinker", "rightBlinker", "leftBlindspot",
             "rightBlindspot", "leftAdjacent", "leftApproaching", "rightAdjacent", "rightApproaching",

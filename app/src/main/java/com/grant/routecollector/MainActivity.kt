@@ -210,8 +210,8 @@ private fun RouteCollectorPipScreen() {
                         fontSize = (29 * scale).sp, maxLines = 1)
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(liveSpeed?.kph?.toInt()?.toString() ?: "--", fontSize = (32 * scale).sp, maxLines = 1)
-                    Text(liveSpeed?.let { "km/h [${it.source}]" } ?: "km/h", fontSize = (11 * scale).sp, maxLines = 1)
+                    Text(liveSpeed?.displayKph?.toString() ?: "--", fontSize = (32 * scale).sp, maxLines = 1)
+                    Text(liveSpeed?.let { "km/h [${it.displaySource}]" } ?: "km/h", fontSize = (11 * scale).sp, maxLines = 1)
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     LiveTravelCompass(lastHeading, Modifier.size((52 * scale).dp))

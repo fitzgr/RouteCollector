@@ -43,6 +43,22 @@ class DriveDisplayTest {
     }
 
     @Test
+    fun clusterEstimateChangesDisplayOnlyAndDoesNotLeakIntoGpsFallback() {
+        val selector = LiveSpeedSelector(0)
+        val sample = DriveBuddyShadowClient.TelemetrySnapshot(10_000, mapOf("vEgo" to "24", "vEgoCluster" to "24.36"))
+        selector.observe(sample, 10_000, 0)
+        val car = requireNotNull(selector.select(0, 89f))
+        assertEquals(86.4f, car.kph, 0.001f)
+        assertEquals(88, car.displayKph)
+        assertEquals("CAR EST", car.displaySource)
+        selector.observe(sample.copy(capturedAtMs = 10_001, fields = mapOf("vEgo" to "24", "vEgoCluster" to "0")), 10_001, 1)
+        assertEquals("CAR", selector.select(1, 89f)?.displaySource)
+        assertEquals(86, selector.select(1, 89f)?.displayKph)
+        assertEquals(89, selector.select(5_503, 88.7f)?.displayKph)
+        assertEquals("GPS", selector.select(5_503, 88.7f)?.displaySource)
+    }
+
+    @Test
     fun stalledRequestsAgeOutWithoutWaitingForNetworkAndStaleSamplesDoNotResetTimer() {
         val selector = LiveSpeedSelector(0)
         selector.observe(sample(10_000, "5"), 12_000, 100)

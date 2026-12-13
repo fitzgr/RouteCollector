@@ -54,7 +54,8 @@ internal fun blindspotTelemetryValue(fields: Map<String, String>, field: String)
 }
 
 internal val telemetryPilotSignals = listOf(
-    Triple("vEgo", "Vehicle speed", "km/h"),
+    Triple("vEgo", "Vehicle speed (wheel estimate)", "km/h"),
+    Triple("vEgoCluster", "Comma display speed (estimate)", "km/h"),
     Triple("aEgo", "Acceleration", "m/s²"),
     Triple("steeringAngleDeg", "Steering angle", "°"),
 )
@@ -223,7 +224,7 @@ internal fun TelemetryStreamsScreen(endpoint: String, token: String, onClose: ()
                             val raw = console?.latest?.fields?.get(field)?.toDoubleOrNull().takeIf { active }
                             val value = when {
                                 raw == null -> "Unavailable"
-                                field == "vEgo" -> "%.1f %s".format(Locale.CANADA, raw * 3.6, unit)
+                                field == "vEgo" || field == "vEgoCluster" -> "%.1f %s".format(Locale.CANADA, raw * 3.6, unit)
                                 else -> "%.2f %s".format(Locale.CANADA, raw, unit)
                             }
                             Text("$label ($field)", style = MaterialTheme.typography.labelLarge)

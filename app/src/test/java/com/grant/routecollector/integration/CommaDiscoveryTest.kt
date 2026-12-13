@@ -5,6 +5,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CommaDiscoveryTest {
+    @Test fun reconnectRetriesAreFastAndBounded() {
+        assertEquals(listOf(15000L, 2000L, 4000L, 8000L, 15000L, 15000L),
+            (0..5).map(CommaDiscovery::retryDelayMs))
+        assertEquals(15000L, CommaDiscovery.retryDelayMs(100))
+    }
+
     @Test fun recognizesSamsungAndBridgedHotspotNames() {
         for (name in listOf("wlan1", "swlan0", "ap0", "ap_br0", "br_ap0", "bridge0")) {
             assertTrue(name, CommaDiscovery.hotspotInterfaceName(name))

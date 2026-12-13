@@ -22,6 +22,15 @@ internal object CommaDiscovery {
     private const val port = 8765
     private const val path = "/v1/advisory"
 
+    // Short retries while the hotspot and receiver are starting; bounded thereafter.
+    internal fun retryDelayMs(consecutiveFailures: Int): Long = when (consecutiveFailures) {
+        0 -> 15000L
+        1 -> 2000L
+        2 -> 4000L
+        3 -> 8000L
+        else -> 15000L
+    }
+
     internal fun privateV4(host: String): Boolean {
         val p = host.split('.').map { it.toIntOrNull() ?: return false }
         return p.size == 4 && p.all { it in 0..255 } &&
@@ -145,22 +154,25 @@ internal object CommaDiscovery {
         }
         val peers = scan.peers
         if (peers.isEmpty()) return@withContext Result(null, "No supported hotspot interface detected. Copy discovery diagnostics or use the manual URL.", scan.diagnostics)
-        if (saved in peers && receiverSignature(request(saved, null, 600)) &&
-            verified(request(saved, token, 1000))) {
-            return@withContext Result(endpoint, "Connected: $saved (saved address)", scan.diagnostics)
+        if (saved in peers && receiverSignature(request(saved, null, 1000))) {
+            if (verified(request(saved, token, 1500))) {
+                return@withContext Result(endpoint, "Connected: $saved (saved address)", scan.diagnostics)
+            }
+            // An identifiable receiver with failed authentication must not silently retarget.
+            return@withContext Result(null, "Receiver at $saved; token or schema verification failed.", scan.diagnostics)
         }
         // Probe without the token first; only authenticate a single matching candidate.
         val matches = mutableListOf<String>()
-        for (batch in peers.filter { it != saved }.chunked(24)) {
+        for (batch in peers.chunked(24)) {
             matches += coroutineScope {
                 batch.map { ip -> async {
-                    ip.takeIf { receiverSignature(request(it, null, 300)) }
+                    ip.takeIf { receiverSignature(request(it, null, 500)) }
                 } }.awaitAll().filterNotNull()
             }
             if (matches.size > 1) break
         }
         if (matches.size != 1) return@withContext Result(null,
-            if (matches.isEmpty()) "Hotspot detected; receiver not found. Check Comma Wi-Fi."
+            if (matches.isEmpty()) "Hotspot detected; waiting for Comma Wi-Fi or receiver startup. Retrying automatically."
             else "Multiple possible receivers; use manual URL.", scan.diagnostics)
         val found = matches.single()
         if (!verified(request(found, token, 1200)))

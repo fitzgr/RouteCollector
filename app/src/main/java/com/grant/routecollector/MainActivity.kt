@@ -521,20 +521,30 @@ private fun RouteCollectorScreen() {
     }
     val liveIndicators = liveBlindspotIndicators(bsmSample)
     if (showTestIndicators) TestBlindspotIndicators { showTestIndicators = false }
-    LaunchedEffect(autoDiscover, shadowEndpoint, shadowToken, discoveryRevision, discoveryLifecycle) {
+    // Restart discovery immediately when a drive starts (GPS/motion, Comma or manual).
+    // Keep the trusted-hotspot opt-in; recording never depends on finding a receiver.
+    LaunchedEffect(autoDiscover, shadowEndpoint, shadowToken, discoveryRevision, discoveryLifecycle, activeDriveId) {
         if (!BuildConfig.DEBUG || !autoDiscover) return@LaunchedEffect
         discoveryLifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
-            delay(1000)
+            var failedAttempts = 0
+            var previousResultStatus: String? = null
+            if (activeDriveId != null) {
+                discoveryLog = (discoveryLog + (DateFormat.getTimeInstance().format(Date()) +
+                    "  Drive active; checking Comma connection.")).takeLast(30)
+            }
             while (true) {
+                if (!commaDiscoveryVerified) discoveryStatus = "Searching for Comma..."
                 val result = com.grant.routecollector.integration.CommaDiscovery.find(
                     context, shadowEndpoint.trim(), shadowToken
                 )
-                if (result.status != discoveryStatus || discoveryLog.isEmpty()) {
+                if (result.status != previousResultStatus || discoveryLog.isEmpty()) {
                     discoveryLog = (discoveryLog + (DateFormat.getTimeInstance().format(Date()) +
                         "  " + result.status)).takeLast(30)
                 }
+                previousResultStatus = result.status
                 discoveryStatus = result.status
                 discoveryDetails = result.diagnostics
+                commaDiscoveryVerified = result.endpoint != null
                 if (result.endpoint != null && result.endpoint != shadowEndpoint.trim()) {
                     // Never silently retarget outgoing advisory messages.
                     shadowEnabled = false
@@ -543,7 +553,8 @@ private fun RouteCollectorScreen() {
                         .putBoolean("enabled", false).apply()
                     TrackingState.shadowSettingsRevision.value += 1
                 }
-                delay(if (result.endpoint != null) 15000L else 30000L)
+                failedAttempts = if (result.endpoint != null) 0 else (failedAttempts + 1).coerceAtMost(5)
+                delay(com.grant.routecollector.integration.CommaDiscovery.retryDelayMs(failedAttempts))
             }
         }
     }

@@ -333,7 +333,7 @@ private fun RouteCollectorScreen() {
     val actualSpeed by TrackingState.latestSpeedKph.collectAsStateWithLifecycle()
     val liveSpeed by TrackingState.liveSpeed.collectAsStateWithLifecycle()
     val collectedSpeed by TrackingState.currentSpeedIsCollected.collectAsStateWithLifecycle()
-    var showSettings by remember { mutableStateOf(false) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
     var settingsSection by rememberSaveable { mutableStateOf("Update") }
     var driveSummary by remember { mutableStateOf<DriveSummary?>(null) }
     var autoStartArmed by remember { mutableStateOf(true) }
@@ -580,10 +580,7 @@ private fun RouteCollectorScreen() {
     if (showTelemetryStreams) {
         TelemetryStreamsScreen(shadowEndpoint.trim(), shadowToken) { showTelemetryStreams = false }
     }
-    var showTelemetry by remember { mutableStateOf(false) }
-    if (showTelemetry) {
-        LiveVehicleTelemetryScreen(shadowEndpoint.trim(), shadowToken) { showTelemetry = false }
-    }
+    var showTelemetry by rememberSaveable { mutableStateOf(false) }
     var consoleEnabled by remember { mutableStateOf(false) }
     var consoleStatus by remember { mutableStateOf("Off") }
     var consoleLines by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -1390,10 +1387,19 @@ private fun RouteCollectorScreen() {
                     }
                     if (showSettings) {
                         androidx.compose.ui.window.Dialog(
-                            onDismissRequest = { showSettings = false },
-                            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+                            onDismissRequest = {
+                                if (showTelemetry) showTelemetry = false else showSettings = false
+                            },
+                            properties = androidx.compose.ui.window.DialogProperties(
+                                usePlatformDefaultWidth = false,
+                                decorFitsSystemWindows = false,
+                                dismissOnClickOutside = false,
+                            )
                         ) {
-                            Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                            // Keep telemetry in this window instead of replacing the settings dialog.
+                            if (showTelemetry) {
+                                LiveVehicleTelemetryScreen(shadowEndpoint.trim(), shadowToken) { showTelemetry = false }
+                            } else Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                                 Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                         Text("Drive Buddy settings", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
@@ -1711,7 +1717,7 @@ private fun RouteCollectorScreen() {
                             Text("Bridge status: $shadowStatus", style = MaterialTheme.typography.bodySmall)
                             HorizontalDivider()
                             OutlinedButton(onClick = { showSettings = false; showCommaSoftwareManager = true }) { Text("Comma 4 Software Manager") }
-                            OutlinedButton(onClick = { showSettings = false; showTelemetry = true }) {
+                            OutlinedButton(onClick = { showTelemetry = true }) {
                                 Text("Live Vehicle Telemetry")
                             }
                             OutlinedButton(onClick = { showSettings = false; showTelemetryStreams = true }) {

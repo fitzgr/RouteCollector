@@ -10,8 +10,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -82,62 +80,60 @@ internal fun LiveVehicleTelemetryScreen(endpoint: String, token: String, onClose
         }
     }
 
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
-            Column(
-                modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Live Vehicle Telemetry", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                    TextButton(onClick = onClose) { Text("Close") }
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+        Column(
+            modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Live Vehicle Telemetry", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                TextButton(onClick = onClose) { Text("Close") }
+            }
+            Text(
+                when {
+                    !configured -> "Unavailable — enter the receiver URL and token in Settings"
+                    paused -> "Paused"
+                    else -> status
                 }
-                Text(
-                    when {
-                        !configured -> "Unavailable — enter the receiver URL and token in Settings"
-                        paused -> "Paused"
-                        else -> status
-                    }
+            )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = filter,
+                    onValueChange = { filter = it },
+                    label = { Text("Filter log") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
                 )
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = filter,
-                        onValueChange = { filter = it },
-                        label = { Text("Filter log") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = { paused = !paused }, enabled = configured) {
-                        Text(if (paused) "Resume" else "Pause")
-                    }
+                TextButton(onClick = { paused = !paused }, enabled = configured) {
+                    Text(if (paused) "Resume" else "Pause")
                 }
-                Text("Toyota blind-spot radar", style = MaterialTheme.typography.labelLarge)
-                val indicators = liveBlindspotIndicators(
-                    entries.firstOrNull()?.toyotaBsm?.takeIf { !paused && status == "Live" }
-                )
-                for (signal in BlindspotSignal.entries) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(signal.label, style = MaterialTheme.typography.bodySmall)
-                        Text(indicators[signal].label, style = MaterialTheme.typography.bodySmall)
-                    }
+            }
+            Text("Toyota blind-spot radar", style = MaterialTheme.typography.labelLarge)
+            val indicators = liveBlindspotIndicators(
+                entries.firstOrNull()?.toyotaBsm?.takeIf { !paused && status == "Live" }
+            )
+            for (signal in BlindspotSignal.entries) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(signal.label, style = MaterialTheme.typography.bodySmall)
+                    Text(indicators[signal].label, style = MaterialTheme.typography.bodySmall)
                 }
-                Text("Read-only telemetry log", style = MaterialTheme.typography.labelLarge)
-                val query = filter.trim()
-                val lines = entries.mapNotNull { snapshot ->
-                    val readings = snapshot.fields.entries
-                        .map { (name, value) -> "$name: $value" }
-                        .filter { it.contains(query, ignoreCase = true) }
-                    if (readings.isEmpty()) null else snapshot.capturedAtMs to readings
-                }
-                if (lines.isEmpty()) {
-                    Text(if (entries.isEmpty()) "No telemetry received yet" else "No matching signals")
-                }
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(lines) { (timestamp, readings) ->
-                        Column {
-                            Text(timeFormat.format(Date(timestamp)), style = MaterialTheme.typography.labelMedium)
-                            Text(readings.joinToString("\n"), style = MaterialTheme.typography.bodySmall)
-                        }
+            }
+            Text("Read-only telemetry log", style = MaterialTheme.typography.labelLarge)
+            val query = filter.trim()
+            val lines = entries.mapNotNull { snapshot ->
+                val readings = snapshot.fields.entries
+                    .map { (name, value) -> "$name: $value" }
+                    .filter { it.contains(query, ignoreCase = true) }
+                if (readings.isEmpty()) null else snapshot.capturedAtMs to readings
+            }
+            if (lines.isEmpty()) {
+                Text(if (entries.isEmpty()) "No telemetry received yet" else "No matching signals")
+            }
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(lines) { (timestamp, readings) ->
+                    Column {
+                        Text(timeFormat.format(Date(timestamp)), style = MaterialTheme.typography.labelMedium)
+                        Text(readings.joinToString("\n"), style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }

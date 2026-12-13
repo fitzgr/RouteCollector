@@ -14,8 +14,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -161,113 +159,111 @@ internal fun TelemetryStreamsScreen(endpoint: String, token: String, onClose: ()
     val events = remember(console?.events) { console?.renderedEvents().orEmpty() }
     val fields = catalogue.fieldsFor(stream)
 
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Telemetry Streams", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                    TextButton(onClick = onClose) { Text("Close") }
-                }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    ScrollableTabRow(
-                        selectedTabIndex = mainTab.coerceAtLeast(0),
-                        modifier = Modifier.weight(1f),
-                        edgePadding = 0.dp,
-                        indicator = { positions ->
-                            if (mainTab >= 0) {
-                                with(TabRowDefaults) {
-                                    SecondaryIndicator(Modifier.tabIndicatorOffset(positions[mainTab]))
-                                }
-                            }
-                        },
-                    ) {
-                        catalogue.mainStreams.forEach { name ->
-                            Tab(selected = stream == name, onClick = { stream = name }, text = { Text(name) })
-                        }
-                    }
-                    Box {
-                        TextButton(onClick = { showMore = true }) { Text("More") }
-                        DropdownMenu(expanded = showMore, onDismissRequest = { showMore = false }) {
-                            catalogue.moreStreams.forEach { name ->
-                                DropdownMenuItem(text = { Text(name) }, onClick = {
-                                    stream = name
-                                    showMore = false
-                                })
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+        Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Telemetry Streams", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                TextButton(onClick = onClose) { Text("Close") }
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                ScrollableTabRow(
+                    selectedTabIndex = mainTab.coerceAtLeast(0),
+                    modifier = Modifier.weight(1f),
+                    edgePadding = 0.dp,
+                    indicator = { positions ->
+                        if (mainTab >= 0) {
+                            with(TabRowDefaults) {
+                                SecondaryIndicator(Modifier.tabIndicatorOffset(positions[mainTab]))
                             }
                         }
+                    },
+                ) {
+                    catalogue.mainStreams.forEach { name ->
+                        Tab(selected = stream == name, onClick = { stream = name }, text = { Text(name) })
                     }
                 }
-                key(stream) {
-                    var showFields by rememberSaveable { mutableStateOf(false) }
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        item {
-                            Text(stream, style = MaterialTheme.typography.headlineSmall)
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("Enable stream", Modifier.weight(1f))
-                                Switch(checked = active, onCheckedChange = { checked ->
-                                    enabled = if (checked) enabled + stream else enabled - stream
-                                    preferences.edit().putStringSet("enabled_streams", enabled).apply()
-                                })
-                            }
-                            Text(when {
-                                !supported -> "Unsupported — this stream has no Drive Buddy bridge mapping"
-                                !active -> "Disabled"
-                                !configured -> "Disconnected — configure receiver URL and token"
-                                else -> statuses[stream] ?: "Connecting…"
+                Box {
+                    TextButton(onClick = { showMore = true }) { Text("More") }
+                    DropdownMenu(expanded = showMore, onDismissRequest = { showMore = false }) {
+                        catalogue.moreStreams.forEach { name ->
+                            DropdownMenuItem(text = { Text(name) }, onClick = {
+                                stream = name
+                                showMore = false
                             })
-                            Text("Read-only · shadow only", style = MaterialTheme.typography.bodySmall)
                         }
-                        if (stream == "carState") {
-                            items(telemetryPilotSignals) { (field, label, unit) ->
-                                val raw = console?.latest?.fields?.get(field)?.toDoubleOrNull().takeIf { active }
-                                val value = when {
-                                    raw == null -> "Unavailable"
-                                    field == "vEgo" -> "%.1f %s".format(Locale.CANADA, raw * 3.6, unit)
-                                    else -> "%.2f %s".format(Locale.CANADA, raw, unit)
-                                }
-                                Text("$label ($field)", style = MaterialTheme.typography.labelLarge)
-                                Text(value, style = MaterialTheme.typography.bodyLarge)
-                            }
-                            items(blindspotTelemetryFields.entries.toList()) { (field, label) ->
-                                Text(label, style = MaterialTheme.typography.labelLarge)
-                                Text(blindspotTelemetryValue(if (active) console?.latest?.fields.orEmpty() else emptyMap(), field),
-                                    style = MaterialTheme.typography.bodyLarge)
-                            }
-                            if (active) console?.latest?.let { latest ->
-                                item {
-                                    val time = DateFormat.getTimeInstance().format(Date(latest.capturedAtMs))
-                                    Text("Sample: $time", style = MaterialTheme.typography.bodySmall)
-                                }
-                            }
-                        }
-                        if (fields.isNotEmpty()) {
-                            item {
-                                TextButton(onClick = { showFields = !showFields }) {
-                                    Text(if (showFields) "Hide field catalogue" else "Show field catalogue")
-                                }
-                                if (showFields) {
-                                    Text("${catalogue.schemaVersion} catalogue · availability shown above")
-                                    Text(fields.joinToString(", "), style = MaterialTheme.typography.bodySmall)
-                                }
-                            }
-                        }
-                        item {
-                            HorizontalDivider()
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("Incoming console", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                                TextButton(enabled = events.isNotEmpty(), onClick = {
-                                    val clipboard = context.getSystemService(ClipboardManager::class.java)
-                                    clipboard.setPrimaryClip(ClipData.newPlainText(stream, events.joinToString("\n")))
-                                }) { Text("Copy console") }
-                            }
-                            if (events.isEmpty()) Text("No samples received")
-                        }
-                        items(events) { Text(it, style = MaterialTheme.typography.bodySmall) }
                     }
+                }
+            }
+            key(stream) {
+                var showFields by rememberSaveable { mutableStateOf(false) }
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    item {
+                        Text(stream, style = MaterialTheme.typography.headlineSmall)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Enable stream", Modifier.weight(1f))
+                            Switch(checked = active, onCheckedChange = { checked ->
+                                enabled = if (checked) enabled + stream else enabled - stream
+                                preferences.edit().putStringSet("enabled_streams", enabled).apply()
+                            })
+                        }
+                        Text(when {
+                            !supported -> "Unsupported — this stream has no Drive Buddy bridge mapping"
+                            !active -> "Disabled"
+                            !configured -> "Disconnected — configure receiver URL and token"
+                            else -> statuses[stream] ?: "Connecting…"
+                        })
+                        Text("Read-only · shadow only", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (stream == "carState") {
+                        items(telemetryPilotSignals) { (field, label, unit) ->
+                            val raw = console?.latest?.fields?.get(field)?.toDoubleOrNull().takeIf { active }
+                            val value = when {
+                                raw == null -> "Unavailable"
+                                field == "vEgo" -> "%.1f %s".format(Locale.CANADA, raw * 3.6, unit)
+                                else -> "%.2f %s".format(Locale.CANADA, raw, unit)
+                            }
+                            Text("$label ($field)", style = MaterialTheme.typography.labelLarge)
+                            Text(value, style = MaterialTheme.typography.bodyLarge)
+                        }
+                        items(blindspotTelemetryFields.entries.toList()) { (field, label) ->
+                            Text(label, style = MaterialTheme.typography.labelLarge)
+                            Text(blindspotTelemetryValue(if (active) console?.latest?.fields.orEmpty() else emptyMap(), field),
+                                style = MaterialTheme.typography.bodyLarge)
+                        }
+                        if (active) console?.latest?.let { latest ->
+                            item {
+                                val time = DateFormat.getTimeInstance().format(Date(latest.capturedAtMs))
+                                Text("Sample: $time", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                    if (fields.isNotEmpty()) {
+                        item {
+                            TextButton(onClick = { showFields = !showFields }) {
+                                Text(if (showFields) "Hide field catalogue" else "Show field catalogue")
+                            }
+                            if (showFields) {
+                                Text("${catalogue.schemaVersion} catalogue · availability shown above")
+                                Text(fields.joinToString(", "), style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                    item {
+                        HorizontalDivider()
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Incoming console", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                            TextButton(enabled = events.isNotEmpty(), onClick = {
+                                val clipboard = context.getSystemService(ClipboardManager::class.java)
+                                clipboard.setPrimaryClip(ClipData.newPlainText(stream, events.joinToString("\n")))
+                            }) { Text("Copy console") }
+                        }
+                        if (events.isEmpty()) Text("No samples received")
+                    }
+                    items(events) { Text(it, style = MaterialTheme.typography.bodySmall) }
                 }
             }
         }

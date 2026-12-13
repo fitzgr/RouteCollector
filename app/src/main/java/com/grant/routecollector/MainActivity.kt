@@ -587,11 +587,8 @@ private fun RouteCollectorScreen() {
     if (showCommaSoftwareManager) {
         CommaSoftwareManagerScreen(shadowEndpoint.trim()) { showCommaSoftwareManager = false }
     }
-    var showTelemetryStreams by remember { mutableStateOf(false) }
-    if (showTelemetryStreams) {
-        TelemetryStreamsScreen(shadowEndpoint.trim(), shadowToken) { showTelemetryStreams = false }
-    }
-    var showTelemetry by rememberSaveable { mutableStateOf(false) }
+    // One saved destination for the settings subpage, independent of live telemetry.
+    var telemetryPage by rememberSaveable { mutableStateOf("") }
     var consoleEnabled by remember { mutableStateOf(false) }
     var consoleStatus by remember { mutableStateOf("Off") }
     var consoleLines by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -1103,314 +1100,16 @@ private fun RouteCollectorScreen() {
         return
     }
 
-    Scaffold { padding ->
-        Box(Modifier.padding(padding).fillMaxSize()) {
-            BlindspotEdges(liveIndicators)
-            Column(
-                Modifier.padding(horizontal = 23.dp, vertical = 4.dp).fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-            // The collector card sizes itself to its active controls. The map below
-            // automatically receives whatever screen space remains.
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text("Drive Buddy", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f, fill = false))
-                            Icon(
-                                painter = painterResource(if (commaConnected || commaDiscoveryVerified) R.drawable.ic_comma_connected else R.drawable.ic_comma_disconnected),
-                                contentDescription = when { commaConnected -> "Comma 4 connected, telemetry fresh"; commaDiscoveryVerified -> "Comma 4 connected, telemetry not verified"; autoDiscover && discoveryStatus == "Searching for Comma..." -> "Comma 4 connection checking"; else -> "Comma 4 disconnected" },
-                                tint = when { commaConnected || commaDiscoveryVerified -> Color(0xFF2EAD52); autoDiscover && discoveryStatus == "Searching for Comma..." -> Color(0xFFFFB300); else -> MaterialTheme.colorScheme.onSurfaceVariant },
-                                modifier = Modifier.size(25.dp)
-                            )
-                        }
-                        Text(BuildConfig.GIT_COMMIT_SHORT, style = MaterialTheme.typography.labelSmall)
-                        Button(onClick = {
-                            if (TrackingState.activeDriveId.value == null) {
-                                autoStartArmed = true
-                                startDrive()
-                            } else {
-                                autoStartArmed = false
-                                context.startService(Intent(context, DriveTrackingService::class.java).apply { action = DriveTrackingService.ACTION_STOP })
-                                TrackingState.postDriverAlert("Drive saved", kind = "drive_saved")
-                                context.stopService(Intent(context, CollectorOverlayService::class.java)); context.stopService(Intent(context, RouteMarkerMapOverlayService::class.java))
-                            }
-                        }, modifier = Modifier.height(34.dp), colors = ButtonDefaults.buttonColors(containerColor = if (activeDriveId == null) Color(0xFFDDEEDD) else Color(0xFFF4C7C3), contentColor = Color(0xFF263238)), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text(if (activeDriveId == null) "▶ Start" else "■ Stop", style = MaterialTheme.typography.bodySmall) }
-                        Button(onClick = { showHistory = true }, modifier = Modifier.height(34.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE0E0E0), contentColor = Color(0xFF37474F)), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("History", style = MaterialTheme.typography.bodySmall) }
-                        TextButton(onClick = { settingsSection = "Update"; showSettings = true },
-                            modifier = Modifier.size(34.dp).semantics { contentDescription = "Settings" },
-                            contentPadding = PaddingValues(0.dp)) { Text("\u2699") }
-                    }
-                    if (recentZones.isNotEmpty()) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Recent zones", style = MaterialTheme.typography.labelMedium)
-                            Button(onClick = {
-                                // Only dismiss the on-screen collection history. All saved road facts,
-                                // live speed context, active zones and current alerts remain unchanged.
-                                TrackingState.recentZones.value = emptyList()
-                            }) { Text("Keep All (${keepSeconds}s)") }
-                        }
-                        recentZones.forEach { zone ->
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                                val recentLabel = if (zone.kind == "passing") "Oncoming traffic" else zone.label
-                                Text(recentLabel, modifier = Modifier.weight(1f), maxLines = 1)
-                                TextButton(onClick = { TrackingState.dismissRecentZone(zone.markerId) }) { Text("Keep") }
-                                TextButton(onClick = {
-                                    TrackingState.dismissRecentZone(zone.markerId)
-                                    scope.launch {
-                                        val facts = dao.getSpokenRoadFacts()
-                                        val targets = if (zone.pairId != null) facts.filter { pairId(it.note) == zone.pairId } else facts.filter { it.id == zone.markerId }
-                                        targets.forEach { dao.deleteMarker(it.id) }
-                                        when (zone.kind) {
-                                            "community", "senior", "passing" -> TrackingState.activeZoneKinds.value = TrackingState.activeZoneKinds.value - zone.kind
-                                            "deer" -> TrackingState.activeRoadAlerts.value = TrackingState.activeRoadAlerts.value - "deer"
-                                            "speed" -> context.startService(Intent(context, DriveTrackingService::class.java).apply { action = DriveTrackingService.ACTION_CLEAR_SPEED_ZONE })
-                                        }
-                                        speakPrompt(if (targets.isNotEmpty()) "$recentLabel deleted" else "Zone already removed")
-                                    }
-                                }) { Text("Delete") }
-                            }
-                        }
-                    }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "${postedSpeed?.let { "${if (collectedSpeed) "Collected" else "Posted"} $it km/h" } ?: "Pending"}   ${liveSpeed?.label() ?: "--"}",
-                            style = MaterialTheme.typography.bodyLarge,
-                            modifier = Modifier.weight(1f)
-                        )
-                        tomTomFlow?.direction?.takeIf { tomTomEnabled }?.let { direction ->
-                            TextButton(onClick = { showSettings = false; showTomTomDiagnostics = true }) { Text(direction) }
-                        }
-                        TextButton(onClick = {
-                            val driveId = activeDriveId
-                            if (driveId != null) scope.launch {
-                                val latest = dao.latestMarker(driveId)
-                                if (latest == null) speakPrompt("No marker to remove") else {
-                                    val pair = pairId(latest.note)
-                                    val pairedKinds = setOf("community_safety_zone_start","community_safety_zone_end","senior_safety_zone_start","senior_safety_zone_end","passing_zone_start","passing_zone_end","deer_zone_enter")
-                                    val targets = if (pair != null && latest.kind in pairedKinds) dao.markersWithPairToken(driveId, "pair=$pair") else listOf(latest)
-                                    targets.forEach { dao.deleteMarker(it.id) }
-                                    pair?.let { p -> TrackingState.recentZones.value = TrackingState.recentZones.value.filterNot { it.pairId == p } }
-                                    speakPrompt(if (targets.size > 1) "Last zone removed" else "Last marker removed")
-                                }
-                            }
-                        }, enabled = activeDriveId != null, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
-                            Text("↶ Undo", style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                    walkingCountdown?.let { Text("No GPS movement • auto-stop in ${it}s", style = MaterialTheme.typography.bodySmall, color = Color(0xFFB26A00)) }
-                    if (activeDriveId != null) {
-                        Text(
-                            if (hardBrakeActive) "⚠ HARD BRAKE  %.2f g".format(Locale.CANADA, hardBrakeG) else "Braking monitor • $hardBrakeCount event" + if (hardBrakeCount == 1) "" else "s",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (hardBrakeActive) Color(0xFFC62828) else Color(0xFF455A64)
-                        )
-                    }
-                    cameraCaptureMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Color(0xFF2E7D32)) }
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .border(1.dp, Color(0xFFB7C9BD), RoundedCornerShape(12.dp))
-                            .background(Color(0xFFF4F8F5), RoundedCornerShape(12.dp))
-                            .padding(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text("📍", fontSize = 22.sp)
-                        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Button(onClick = {
-                            val driveId = activeDriveId
-                            if (driveId != null && !cameraCaptureBusy) {
-                                cameraCaptureBusy = true
-                                scope.launch {
-                                dao.latestPoint(driveId)?.let { point ->
-                                    val snap = IntersectionSnapper.findNearestIntersection(Geocoder(context, Locale.CANADA), point.latitude, point.longitude)
-                                    saveBoundaryMarker(MarkerEntity(driveId = driveId, timestamp = System.currentTimeMillis(), latitude = snap?.latitude ?: point.latitude, longitude = snap?.longitude ?: point.longitude, kind = "red_light_camera", note = snap?.let { "Red light camera — ${it.intersectionName}; observed ${point.latitude},${point.longitude}" } ?: "Red light camera — intersection not confirmed; observed ${point.latitude},${point.longitude}"))
-                                    cameraCaptureMessage = if (snap != null) "✓ ${snap.intersectionName}" else "✓ Camera saved • intersection name pending"
-                                    cameraSnapPreview = snap?.let { it.latitude to it.longitude }
-                                    scope.launch { kotlinx.coroutines.delay(6000); cameraCaptureMessage = null; cameraSnapPreview = null }
-                                    speakPrompt(if (snap != null) "Camera marked at ${snap.intersectionName}" else "Camera marked. Intersection name pending")
-                                }
-                                kotlinx.coroutines.delay(750)
-                                cameraCaptureBusy = false
-                            }
-                            }
-                        }, enabled = activeDriveId != null && !cameraCaptureBusy, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp), colors = ButtonDefaults.buttonColors(containerColor = flashingButtonColor("camera" in activeRoadAlerts, Color(0xFFE3F2E6)), contentColor = Color(0xFF263238))) { Text("📷", fontSize = 29.sp) }
-                        Button(onClick = {
-                            val driveId = activeDriveId
-                            if (driveId != null) scope.launch {
-                                dao.latestPoint(driveId)?.let { point ->
-                                    val bearing = travelBearing
-                                    val existing = dao.getDeerZoneMarkers()
-                                    data class DeerCandidate(val marker: MarkerEntity, val distance: Float, val bearingDifference: Float)
-                                    val candidates = if (bearing != null) existing.mapNotNull { other ->
-                                        if (pairId(other.note) != null) return@mapNotNull null
-                                        val saved = Regex("bearing=(-?\\d+)").find(other.note)?.groupValues?.getOrNull(1)?.toFloatOrNull()?.takeIf { it >= 0f } ?: return@mapNotNull null
-                                        val dist = FloatArray(1)
-                                        android.location.Location.distanceBetween(point.latitude, point.longitude, other.latitude, other.longitude, dist)
-                                        if (dist[0] > 2_000f) return@mapNotNull null
-                                        val raw = abs((((bearing % 360f) + 360f) % 360f) - (((saved % 360f) + 360f) % 360f))
-                                        DeerCandidate(other, dist[0], if (raw > 180f) 360f - raw else raw)
-                                    } else emptyList()
-                                    val matchedDeer = candidates.filter { it.bearingDifference >= 120f }.minByOrNull { it.distance }?.marker
-                                    val duplicateStart = candidates.filter { it.bearingDifference <= 50f }.minByOrNull { it.distance }?.marker
-                                    if (matchedDeer == null && duplicateStart != null) {
-                                        speakPrompt("Deer zone already started")
-                                        return@let
-                                    }
-                                    val deerPairId = matchedDeer?.let { UUID.randomUUID().toString() }
-                                    if (matchedDeer != null && deerPairId != null) dao.updateMarker(matchedDeer.copy(note = matchedDeer.note + "; pair=$deerPairId"))
-                                    dao.insertMarker(MarkerEntity(driveId = driveId, timestamp = System.currentTimeMillis(), latitude = point.latitude, longitude = point.longitude, kind = "deer_zone_enter", note = "Deer zone entering; bearing=${bearing?.roundToInt() ?: -1}" + (deerPairId?.let { "; pair=$it" } ?: "")))
-                                    if (matchedDeer != null) ToneGenerator(AudioManager.STREAM_NOTIFICATION, 90).apply { startTone(ToneGenerator.TONE_PROP_BEEP2, 220); android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ release() }, 300) }
-                                    speakPrompt(if (matchedDeer != null) "Deer zone captured" else "Deer zone marked")
-                                }
-                            }
-                        }, enabled = activeDriveId != null, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp), colors = ButtonDefaults.buttonColors(containerColor = flashingButtonColor("deer" in activeRoadAlerts, Color(0xFFE3F2E6)), contentColor = Color(0xFF263238))) { Text("🦌", fontSize = 29.sp, color = Color(0xFF263238)) }
-                        Button(onClick = {
-                            val driveId = activeDriveId
-                            if (driveId != null) scope.launch {
-                                dao.latestPoint(driveId)?.let { point ->
-                                    dao.insertMarker(MarkerEntity(driveId = driveId, timestamp = System.currentTimeMillis(), latitude = point.latitude, longitude = point.longitude, kind = "pedestrian_crossing", note = "Pedestrian crossing"))
-                                    speakPrompt("Pedestrian crossing marked")
-                                }
-                            }
-                        }, enabled = activeDriveId != null, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp), colors = ButtonDefaults.buttonColors(containerColor = flashingButtonColor("pedestrian" in activeRoadAlerts, Color(0xFFE3F2E6)), contentColor = Color(0xFF263238))) { Text("🚸", fontSize = 29.sp, color = Color.Black) }
-                        }
-                    }
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .border(1.dp, Color(0xFFB7C9BD), RoundedCornerShape(12.dp))
-                            .background(Color(0xFFF4F8F5), RoundedCornerShape(12.dp))
-                            .padding(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text("▶■", style = MaterialTheme.typography.labelLarge, color = Color(0xFF546E5A))
-                        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Button(onClick = {
-                            val driveId = activeDriveId
-                            if (driveId != null) scope.launch {
-                                dao.latestPoint(driveId)?.let { point ->
-                                    val isActive = "community" in activeZones
-                                    val pairKey = "active_pair_community"
-                                    val zonePairId = if (isActive) prefs.getString(pairKey, null) ?: UUID.randomUUID().toString() else UUID.randomUUID().toString()
-                                    saveBoundaryMarker(MarkerEntity(
-                                        driveId = driveId, timestamp = System.currentTimeMillis(),
-                                        latitude = point.latitude, longitude = point.longitude,
-                                        kind = if (isActive) "community_safety_zone_end" else "community_safety_zone_start",
-                                        note = (if (isActive) "Community safety zone end" else "Community safety zone start") + "; pair=$zonePairId"
-                                    ))
-                                    if (isActive) prefs.edit().remove(pairKey).apply() else prefs.edit().putString(pairKey, zonePairId).apply()
-                                    TrackingState.activeZoneKinds.value =
-                                        if (isActive) TrackingState.activeZoneKinds.value - "community"
-                                        else TrackingState.activeZoneKinds.value + "community"
-                                    speakPrompt(if (isActive) "Community safety end marked" else "Community safety start marked")
-                                }
-                            }
-                        }, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp), colors = ButtonDefaults.buttonColors(containerColor = flashingButtonColor("community" in activeZones, Color(0xFFDDEEDD)), contentColor = Color(0xFF263238))) {
-                            Text("Community", maxLines = 1)
-                        }
-                        Button(onClick = {
-                            val driveId = activeDriveId
-                            if (driveId != null) scope.launch {
-                                dao.latestPoint(driveId)?.let { point ->
-                                    val isActive = "senior" in activeZones
-                                    val pairKey = "active_pair_senior"
-                                    val zonePairId = if (isActive) prefs.getString(pairKey, null) ?: UUID.randomUUID().toString() else UUID.randomUUID().toString()
-                                    saveBoundaryMarker(MarkerEntity(
-                                        driveId = driveId, timestamp = System.currentTimeMillis(),
-                                        latitude = point.latitude, longitude = point.longitude,
-                                        kind = if (isActive) "senior_safety_zone_end" else "senior_safety_zone_start",
-                                        note = (if (isActive) "Senior safety zone end" else "Senior safety zone start") + "; pair=$zonePairId"
-                                    ))
-                                    if (isActive) prefs.edit().remove(pairKey).apply() else prefs.edit().putString(pairKey, zonePairId).apply()
-                                    TrackingState.activeZoneKinds.value =
-                                        if (isActive) TrackingState.activeZoneKinds.value - "senior"
-                                        else TrackingState.activeZoneKinds.value + "senior"
-                                    speakPrompt(if (isActive) "Senior safety end marked" else "Senior safety start marked")
-                                }
-                            }
-                        }, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp), colors = ButtonDefaults.buttonColors(containerColor = flashingButtonColor("senior" in activeZones, Color(0xFFDDEEDD)), contentColor = Color(0xFF263238))) {
-                            Text("Senior", maxLines = 1)
-                        }
-                        Button(onClick = {
-                            val driveId = activeDriveId
-                            if (driveId != null) scope.launch {
-                                dao.latestPoint(driveId)?.let { point ->
-                                    val isActive = "passing" in activeZones
-                                    val pairKey = "active_pair_passing"
-                                    val pair = if (isActive) prefs.getString(pairKey, null) ?: UUID.randomUUID().toString() else UUID.randomUUID().toString()
-                                    dao.insertMarker(MarkerEntity(driveId = driveId, timestamp = System.currentTimeMillis(), latitude = point.latitude, longitude = point.longitude, kind = if (isActive) "passing_zone_end" else "passing_zone_start", note = (if (isActive) "Passing zone end" else "Passing zone start") + "; pair=$pair; bearing=${travelBearing?.roundToInt() ?: -1}"))
-                                    if (isActive) prefs.edit().remove(pairKey).apply() else prefs.edit().putString(pairKey, pair).apply()
-                                    TrackingState.activeZoneKinds.value = if (isActive) TrackingState.activeZoneKinds.value - "passing" else TrackingState.activeZoneKinds.value + "passing"
-                                    speakPrompt(if (isActive) "Passing zone end marked" else "Passing zone start marked")
-                                }
-                            }
-                        }, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp), colors = ButtonDefaults.buttonColors(containerColor = flashingButtonColor("passing" in activeRoadAlerts, Color(0xFFDDEEDD)), contentColor = Color(0xFF263238))) { Text("Passing", maxLines = 1) }
-                        }
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            var speedMenu by remember { mutableStateOf(false) }
-                            var typeMenu by remember { mutableStateOf(false) }
-                            Box(Modifier.width(108.dp)) {
-                                OutlinedButton(onClick = { speedMenu = true }, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) { Text("$markerSpeed km/h", maxLines = 1) }
-                                DropdownMenu(expanded = speedMenu, onDismissRequest = { speedMenu = false }) {
-                                    listOf(30,40,50,60,70,80,90,100,110).forEach { speed ->
-                                        DropdownMenuItem(
-                                            text = { Text(if (speed == markerSpeed) "✓  $speed km/h" else "   $speed km/h") },
-                                            onClick = { markerSpeed = speed; pendingSpeedChosen = true; speedMenu = false },
-                                            colors = MenuDefaults.itemColors(textColor = if (speed == markerSpeed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
-                                        )
-                                    }
-                                }
-                            }
-                            Box(Modifier.weight(1f)) {
-                                OutlinedButton(onClick = { typeMenu = true }, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) { Text(markerType, maxLines = 1, softWrap = false) }
-                                DropdownMenu(expanded = typeMenu, onDismissRequest = { typeMenu = false }) {
-                                    listOf("Zone begins","Advance sign").forEach { type ->
-                                        DropdownMenuItem(
-                                            text = { Text(if (type == markerType) "✓  $type" else "   $type") },
-                                            onClick = { markerType = type; typeMenu = false },
-                                            colors = MenuDefaults.itemColors(textColor = if (type == markerType) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
-                                        )
-                                    }
-                                }
-                            }
-                            Button(onClick = {
-                                val driveId = activeDriveId
-                                if (driveId != null) scope.launch {
-                                    val point = dao.latestPoint(driveId)
-                                    if (point != null) {
-                                        val advance = markerType == "Advance sign"
-                                        dao.insertMarker(MarkerEntity(
-                                            driveId = driveId, timestamp = System.currentTimeMillis(),
-                                            latitude = point.latitude, longitude = point.longitude,
-                                            kind = if (advance) "speed_advance" else "speed",
-                                            note = (if (advance) "Speed limit $markerSpeed advance sign" else "Speed limit $markerSpeed") + "; bearing=${travelBearing?.roundToInt() ?: -1}"
-                                        ))
-                                        if (!advance) {
-                                            TrackingState.currentSpeedIsCollected.value = true
-                                            TrackingState.currentPostedSpeed.value = markerSpeed
-                                        }
-                                        speakPrompt(if (advance) "$markerSpeed kilometre advance sign marked" else "$markerSpeed kilometre zone start marked")
-                                    }
-                                }
-                            }) { Text("Set") }
-                    }
-                    if (showSettings) {
-                        androidx.compose.ui.window.Dialog(
-                            onDismissRequest = {
-                                if (showTelemetry) showTelemetry = false else showSettings = false
-                            },
-                            properties = androidx.compose.ui.window.DialogProperties(
-                                usePlatformDefaultWidth = false,
-                                decorFitsSystemWindows = false,
-                                dismissOnClickOutside = false,
-                            )
-                        ) {
-                            // Keep telemetry in this window instead of replacing the settings dialog.
-                            if (showTelemetry) {
-                                LiveVehicleTelemetryScreen(shadowEndpoint.trim(), shadowToken) { showTelemetry = false }
-                            } else Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+    // Do not open or replace a platform dialog when navigating the Comma settings.
+    // A full-screen activity destination survives map/telemetry recompositions.
+    if (showSettings) {
+        androidx.activity.compose.BackHandler {
+            if (telemetryPage.isNotEmpty()) telemetryPage = "" else showSettings = false
+        }
+        when (telemetryPage) {
+            "live" -> LiveVehicleTelemetryScreen(shadowEndpoint.trim(), shadowToken) { telemetryPage = "" }
+            "streams" -> TelemetryStreamsScreen(shadowEndpoint.trim(), shadowToken) { telemetryPage = "" }
+            else -> Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                                 Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                         Text("Drive Buddy settings", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
@@ -1728,10 +1427,10 @@ private fun RouteCollectorScreen() {
                             Text("Bridge status: $shadowStatus", style = MaterialTheme.typography.bodySmall)
                             HorizontalDivider()
                             OutlinedButton(onClick = { showSettings = false; showCommaSoftwareManager = true }) { Text("Comma 4 Software Manager") }
-                            OutlinedButton(onClick = { showTelemetry = true }) {
+                            OutlinedButton(onClick = { telemetryPage = "live" }) {
                                 Text("Live Vehicle Telemetry")
                             }
-                            OutlinedButton(onClick = { showSettings = false; showTelemetryStreams = true }) {
+                            OutlinedButton(onClick = { telemetryPage = "streams" }) {
                                 Text("Telemetry Streams")
                             }
                             Text("Comma receiver console (read-only)", style = MaterialTheme.typography.labelLarge)
@@ -1756,7 +1455,302 @@ private fun RouteCollectorScreen() {
                                     }
                                 }
                             }
+        }
+        return
+    }
+
+    Scaffold { padding ->
+        Box(Modifier.padding(padding).fillMaxSize()) {
+            BlindspotEdges(liveIndicators)
+            Column(
+                Modifier.padding(horizontal = 23.dp, vertical = 4.dp).fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+            // The collector card sizes itself to its active controls. The map below
+            // automatically receives whatever screen space remains.
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("Drive Buddy", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f, fill = false))
+                            Icon(
+                                painter = painterResource(if (commaConnected || commaDiscoveryVerified) R.drawable.ic_comma_connected else R.drawable.ic_comma_disconnected),
+                                contentDescription = when { commaConnected -> "Comma 4 connected, telemetry fresh"; commaDiscoveryVerified -> "Comma 4 connected, telemetry not verified"; autoDiscover && discoveryStatus == "Searching for Comma..." -> "Comma 4 connection checking"; else -> "Comma 4 disconnected" },
+                                tint = when { commaConnected || commaDiscoveryVerified -> Color(0xFF2EAD52); autoDiscover && discoveryStatus == "Searching for Comma..." -> Color(0xFFFFB300); else -> MaterialTheme.colorScheme.onSurfaceVariant },
+                                modifier = Modifier.size(25.dp)
+                            )
                         }
+                        Text(BuildConfig.GIT_COMMIT_SHORT, style = MaterialTheme.typography.labelSmall)
+                        Button(onClick = {
+                            if (TrackingState.activeDriveId.value == null) {
+                                autoStartArmed = true
+                                startDrive()
+                            } else {
+                                autoStartArmed = false
+                                context.startService(Intent(context, DriveTrackingService::class.java).apply { action = DriveTrackingService.ACTION_STOP })
+                                TrackingState.postDriverAlert("Drive saved", kind = "drive_saved")
+                                context.stopService(Intent(context, CollectorOverlayService::class.java)); context.stopService(Intent(context, RouteMarkerMapOverlayService::class.java))
+                            }
+                        }, modifier = Modifier.height(34.dp), colors = ButtonDefaults.buttonColors(containerColor = if (activeDriveId == null) Color(0xFFDDEEDD) else Color(0xFFF4C7C3), contentColor = Color(0xFF263238)), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text(if (activeDriveId == null) "▶ Start" else "■ Stop", style = MaterialTheme.typography.bodySmall) }
+                        Button(onClick = { showHistory = true }, modifier = Modifier.height(34.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE0E0E0), contentColor = Color(0xFF37474F)), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("History", style = MaterialTheme.typography.bodySmall) }
+                        TextButton(onClick = { settingsSection = "Update"; telemetryPage = ""; showSettings = true },
+                            modifier = Modifier.size(34.dp).semantics { contentDescription = "Settings" },
+                            contentPadding = PaddingValues(0.dp)) { Text("\u2699") }
+                    }
+                    if (recentZones.isNotEmpty()) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Recent zones", style = MaterialTheme.typography.labelMedium)
+                            Button(onClick = {
+                                // Only dismiss the on-screen collection history. All saved road facts,
+                                // live speed context, active zones and current alerts remain unchanged.
+                                TrackingState.recentZones.value = emptyList()
+                            }) { Text("Keep All (${keepSeconds}s)") }
+                        }
+                        recentZones.forEach { zone ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                val recentLabel = if (zone.kind == "passing") "Oncoming traffic" else zone.label
+                                Text(recentLabel, modifier = Modifier.weight(1f), maxLines = 1)
+                                TextButton(onClick = { TrackingState.dismissRecentZone(zone.markerId) }) { Text("Keep") }
+                                TextButton(onClick = {
+                                    TrackingState.dismissRecentZone(zone.markerId)
+                                    scope.launch {
+                                        val facts = dao.getSpokenRoadFacts()
+                                        val targets = if (zone.pairId != null) facts.filter { pairId(it.note) == zone.pairId } else facts.filter { it.id == zone.markerId }
+                                        targets.forEach { dao.deleteMarker(it.id) }
+                                        when (zone.kind) {
+                                            "community", "senior", "passing" -> TrackingState.activeZoneKinds.value = TrackingState.activeZoneKinds.value - zone.kind
+                                            "deer" -> TrackingState.activeRoadAlerts.value = TrackingState.activeRoadAlerts.value - "deer"
+                                            "speed" -> context.startService(Intent(context, DriveTrackingService::class.java).apply { action = DriveTrackingService.ACTION_CLEAR_SPEED_ZONE })
+                                        }
+                                        speakPrompt(if (targets.isNotEmpty()) "$recentLabel deleted" else "Zone already removed")
+                                    }
+                                }) { Text("Delete") }
+                            }
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "${postedSpeed?.let { "${if (collectedSpeed) "Collected" else "Posted"} $it km/h" } ?: "Pending"}   ${liveSpeed?.label() ?: "--"}",
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.weight(1f)
+                        )
+                        tomTomFlow?.direction?.takeIf { tomTomEnabled }?.let { direction ->
+                            TextButton(onClick = { showSettings = false; showTomTomDiagnostics = true }) { Text(direction) }
+                        }
+                        TextButton(onClick = {
+                            val driveId = activeDriveId
+                            if (driveId != null) scope.launch {
+                                val latest = dao.latestMarker(driveId)
+                                if (latest == null) speakPrompt("No marker to remove") else {
+                                    val pair = pairId(latest.note)
+                                    val pairedKinds = setOf("community_safety_zone_start","community_safety_zone_end","senior_safety_zone_start","senior_safety_zone_end","passing_zone_start","passing_zone_end","deer_zone_enter")
+                                    val targets = if (pair != null && latest.kind in pairedKinds) dao.markersWithPairToken(driveId, "pair=$pair") else listOf(latest)
+                                    targets.forEach { dao.deleteMarker(it.id) }
+                                    pair?.let { p -> TrackingState.recentZones.value = TrackingState.recentZones.value.filterNot { it.pairId == p } }
+                                    speakPrompt(if (targets.size > 1) "Last zone removed" else "Last marker removed")
+                                }
+                            }
+                        }, enabled = activeDriveId != null, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
+                            Text("↶ Undo", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    walkingCountdown?.let { Text("No GPS movement • auto-stop in ${it}s", style = MaterialTheme.typography.bodySmall, color = Color(0xFFB26A00)) }
+                    if (activeDriveId != null) {
+                        Text(
+                            if (hardBrakeActive) "⚠ HARD BRAKE  %.2f g".format(Locale.CANADA, hardBrakeG) else "Braking monitor • $hardBrakeCount event" + if (hardBrakeCount == 1) "" else "s",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (hardBrakeActive) Color(0xFFC62828) else Color(0xFF455A64)
+                        )
+                    }
+                    cameraCaptureMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Color(0xFF2E7D32)) }
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .border(1.dp, Color(0xFFB7C9BD), RoundedCornerShape(12.dp))
+                            .background(Color(0xFFF4F8F5), RoundedCornerShape(12.dp))
+                            .padding(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text("📍", fontSize = 22.sp)
+                        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Button(onClick = {
+                            val driveId = activeDriveId
+                            if (driveId != null && !cameraCaptureBusy) {
+                                cameraCaptureBusy = true
+                                scope.launch {
+                                dao.latestPoint(driveId)?.let { point ->
+                                    val snap = IntersectionSnapper.findNearestIntersection(Geocoder(context, Locale.CANADA), point.latitude, point.longitude)
+                                    saveBoundaryMarker(MarkerEntity(driveId = driveId, timestamp = System.currentTimeMillis(), latitude = snap?.latitude ?: point.latitude, longitude = snap?.longitude ?: point.longitude, kind = "red_light_camera", note = snap?.let { "Red light camera — ${it.intersectionName}; observed ${point.latitude},${point.longitude}" } ?: "Red light camera — intersection not confirmed; observed ${point.latitude},${point.longitude}"))
+                                    cameraCaptureMessage = if (snap != null) "✓ ${snap.intersectionName}" else "✓ Camera saved • intersection name pending"
+                                    cameraSnapPreview = snap?.let { it.latitude to it.longitude }
+                                    scope.launch { kotlinx.coroutines.delay(6000); cameraCaptureMessage = null; cameraSnapPreview = null }
+                                    speakPrompt(if (snap != null) "Camera marked at ${snap.intersectionName}" else "Camera marked. Intersection name pending")
+                                }
+                                kotlinx.coroutines.delay(750)
+                                cameraCaptureBusy = false
+                            }
+                            }
+                        }, enabled = activeDriveId != null && !cameraCaptureBusy, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp), colors = ButtonDefaults.buttonColors(containerColor = flashingButtonColor("camera" in activeRoadAlerts, Color(0xFFE3F2E6)), contentColor = Color(0xFF263238))) { Text("📷", fontSize = 29.sp) }
+                        Button(onClick = {
+                            val driveId = activeDriveId
+                            if (driveId != null) scope.launch {
+                                dao.latestPoint(driveId)?.let { point ->
+                                    val bearing = travelBearing
+                                    val existing = dao.getDeerZoneMarkers()
+                                    data class DeerCandidate(val marker: MarkerEntity, val distance: Float, val bearingDifference: Float)
+                                    val candidates = if (bearing != null) existing.mapNotNull { other ->
+                                        if (pairId(other.note) != null) return@mapNotNull null
+                                        val saved = Regex("bearing=(-?\\d+)").find(other.note)?.groupValues?.getOrNull(1)?.toFloatOrNull()?.takeIf { it >= 0f } ?: return@mapNotNull null
+                                        val dist = FloatArray(1)
+                                        android.location.Location.distanceBetween(point.latitude, point.longitude, other.latitude, other.longitude, dist)
+                                        if (dist[0] > 2_000f) return@mapNotNull null
+                                        val raw = abs((((bearing % 360f) + 360f) % 360f) - (((saved % 360f) + 360f) % 360f))
+                                        DeerCandidate(other, dist[0], if (raw > 180f) 360f - raw else raw)
+                                    } else emptyList()
+                                    val matchedDeer = candidates.filter { it.bearingDifference >= 120f }.minByOrNull { it.distance }?.marker
+                                    val duplicateStart = candidates.filter { it.bearingDifference <= 50f }.minByOrNull { it.distance }?.marker
+                                    if (matchedDeer == null && duplicateStart != null) {
+                                        speakPrompt("Deer zone already started")
+                                        return@let
+                                    }
+                                    val deerPairId = matchedDeer?.let { UUID.randomUUID().toString() }
+                                    if (matchedDeer != null && deerPairId != null) dao.updateMarker(matchedDeer.copy(note = matchedDeer.note + "; pair=$deerPairId"))
+                                    dao.insertMarker(MarkerEntity(driveId = driveId, timestamp = System.currentTimeMillis(), latitude = point.latitude, longitude = point.longitude, kind = "deer_zone_enter", note = "Deer zone entering; bearing=${bearing?.roundToInt() ?: -1}" + (deerPairId?.let { "; pair=$it" } ?: "")))
+                                    if (matchedDeer != null) ToneGenerator(AudioManager.STREAM_NOTIFICATION, 90).apply { startTone(ToneGenerator.TONE_PROP_BEEP2, 220); android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ release() }, 300) }
+                                    speakPrompt(if (matchedDeer != null) "Deer zone captured" else "Deer zone marked")
+                                }
+                            }
+                        }, enabled = activeDriveId != null, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp), colors = ButtonDefaults.buttonColors(containerColor = flashingButtonColor("deer" in activeRoadAlerts, Color(0xFFE3F2E6)), contentColor = Color(0xFF263238))) { Text("🦌", fontSize = 29.sp, color = Color(0xFF263238)) }
+                        Button(onClick = {
+                            val driveId = activeDriveId
+                            if (driveId != null) scope.launch {
+                                dao.latestPoint(driveId)?.let { point ->
+                                    dao.insertMarker(MarkerEntity(driveId = driveId, timestamp = System.currentTimeMillis(), latitude = point.latitude, longitude = point.longitude, kind = "pedestrian_crossing", note = "Pedestrian crossing"))
+                                    speakPrompt("Pedestrian crossing marked")
+                                }
+                            }
+                        }, enabled = activeDriveId != null, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp), colors = ButtonDefaults.buttonColors(containerColor = flashingButtonColor("pedestrian" in activeRoadAlerts, Color(0xFFE3F2E6)), contentColor = Color(0xFF263238))) { Text("🚸", fontSize = 29.sp, color = Color.Black) }
+                        }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .border(1.dp, Color(0xFFB7C9BD), RoundedCornerShape(12.dp))
+                            .background(Color(0xFFF4F8F5), RoundedCornerShape(12.dp))
+                            .padding(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text("▶■", style = MaterialTheme.typography.labelLarge, color = Color(0xFF546E5A))
+                        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Button(onClick = {
+                            val driveId = activeDriveId
+                            if (driveId != null) scope.launch {
+                                dao.latestPoint(driveId)?.let { point ->
+                                    val isActive = "community" in activeZones
+                                    val pairKey = "active_pair_community"
+                                    val zonePairId = if (isActive) prefs.getString(pairKey, null) ?: UUID.randomUUID().toString() else UUID.randomUUID().toString()
+                                    saveBoundaryMarker(MarkerEntity(
+                                        driveId = driveId, timestamp = System.currentTimeMillis(),
+                                        latitude = point.latitude, longitude = point.longitude,
+                                        kind = if (isActive) "community_safety_zone_end" else "community_safety_zone_start",
+                                        note = (if (isActive) "Community safety zone end" else "Community safety zone start") + "; pair=$zonePairId"
+                                    ))
+                                    if (isActive) prefs.edit().remove(pairKey).apply() else prefs.edit().putString(pairKey, zonePairId).apply()
+                                    TrackingState.activeZoneKinds.value =
+                                        if (isActive) TrackingState.activeZoneKinds.value - "community"
+                                        else TrackingState.activeZoneKinds.value + "community"
+                                    speakPrompt(if (isActive) "Community safety end marked" else "Community safety start marked")
+                                }
+                            }
+                        }, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp), colors = ButtonDefaults.buttonColors(containerColor = flashingButtonColor("community" in activeZones, Color(0xFFDDEEDD)), contentColor = Color(0xFF263238))) {
+                            Text("Community", maxLines = 1)
+                        }
+                        Button(onClick = {
+                            val driveId = activeDriveId
+                            if (driveId != null) scope.launch {
+                                dao.latestPoint(driveId)?.let { point ->
+                                    val isActive = "senior" in activeZones
+                                    val pairKey = "active_pair_senior"
+                                    val zonePairId = if (isActive) prefs.getString(pairKey, null) ?: UUID.randomUUID().toString() else UUID.randomUUID().toString()
+                                    saveBoundaryMarker(MarkerEntity(
+                                        driveId = driveId, timestamp = System.currentTimeMillis(),
+                                        latitude = point.latitude, longitude = point.longitude,
+                                        kind = if (isActive) "senior_safety_zone_end" else "senior_safety_zone_start",
+                                        note = (if (isActive) "Senior safety zone end" else "Senior safety zone start") + "; pair=$zonePairId"
+                                    ))
+                                    if (isActive) prefs.edit().remove(pairKey).apply() else prefs.edit().putString(pairKey, zonePairId).apply()
+                                    TrackingState.activeZoneKinds.value =
+                                        if (isActive) TrackingState.activeZoneKinds.value - "senior"
+                                        else TrackingState.activeZoneKinds.value + "senior"
+                                    speakPrompt(if (isActive) "Senior safety end marked" else "Senior safety start marked")
+                                }
+                            }
+                        }, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp), colors = ButtonDefaults.buttonColors(containerColor = flashingButtonColor("senior" in activeZones, Color(0xFFDDEEDD)), contentColor = Color(0xFF263238))) {
+                            Text("Senior", maxLines = 1)
+                        }
+                        Button(onClick = {
+                            val driveId = activeDriveId
+                            if (driveId != null) scope.launch {
+                                dao.latestPoint(driveId)?.let { point ->
+                                    val isActive = "passing" in activeZones
+                                    val pairKey = "active_pair_passing"
+                                    val pair = if (isActive) prefs.getString(pairKey, null) ?: UUID.randomUUID().toString() else UUID.randomUUID().toString()
+                                    dao.insertMarker(MarkerEntity(driveId = driveId, timestamp = System.currentTimeMillis(), latitude = point.latitude, longitude = point.longitude, kind = if (isActive) "passing_zone_end" else "passing_zone_start", note = (if (isActive) "Passing zone end" else "Passing zone start") + "; pair=$pair; bearing=${travelBearing?.roundToInt() ?: -1}"))
+                                    if (isActive) prefs.edit().remove(pairKey).apply() else prefs.edit().putString(pairKey, pair).apply()
+                                    TrackingState.activeZoneKinds.value = if (isActive) TrackingState.activeZoneKinds.value - "passing" else TrackingState.activeZoneKinds.value + "passing"
+                                    speakPrompt(if (isActive) "Passing zone end marked" else "Passing zone start marked")
+                                }
+                            }
+                        }, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp), colors = ButtonDefaults.buttonColors(containerColor = flashingButtonColor("passing" in activeRoadAlerts, Color(0xFFDDEEDD)), contentColor = Color(0xFF263238))) { Text("Passing", maxLines = 1) }
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            var speedMenu by remember { mutableStateOf(false) }
+                            var typeMenu by remember { mutableStateOf(false) }
+                            Box(Modifier.width(108.dp)) {
+                                OutlinedButton(onClick = { speedMenu = true }, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) { Text("$markerSpeed km/h", maxLines = 1) }
+                                DropdownMenu(expanded = speedMenu, onDismissRequest = { speedMenu = false }) {
+                                    listOf(30,40,50,60,70,80,90,100,110).forEach { speed ->
+                                        DropdownMenuItem(
+                                            text = { Text(if (speed == markerSpeed) "✓  $speed km/h" else "   $speed km/h") },
+                                            onClick = { markerSpeed = speed; pendingSpeedChosen = true; speedMenu = false },
+                                            colors = MenuDefaults.itemColors(textColor = if (speed == markerSpeed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                                        )
+                                    }
+                                }
+                            }
+                            Box(Modifier.weight(1f)) {
+                                OutlinedButton(onClick = { typeMenu = true }, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) { Text(markerType, maxLines = 1, softWrap = false) }
+                                DropdownMenu(expanded = typeMenu, onDismissRequest = { typeMenu = false }) {
+                                    listOf("Zone begins","Advance sign").forEach { type ->
+                                        DropdownMenuItem(
+                                            text = { Text(if (type == markerType) "✓  $type" else "   $type") },
+                                            onClick = { markerType = type; typeMenu = false },
+                                            colors = MenuDefaults.itemColors(textColor = if (type == markerType) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                                        )
+                                    }
+                                }
+                            }
+                            Button(onClick = {
+                                val driveId = activeDriveId
+                                if (driveId != null) scope.launch {
+                                    val point = dao.latestPoint(driveId)
+                                    if (point != null) {
+                                        val advance = markerType == "Advance sign"
+                                        dao.insertMarker(MarkerEntity(
+                                            driveId = driveId, timestamp = System.currentTimeMillis(),
+                                            latitude = point.latitude, longitude = point.longitude,
+                                            kind = if (advance) "speed_advance" else "speed",
+                                            note = (if (advance) "Speed limit $markerSpeed advance sign" else "Speed limit $markerSpeed") + "; bearing=${travelBearing?.roundToInt() ?: -1}"
+                                        ))
+                                        if (!advance) {
+                                            TrackingState.currentSpeedIsCollected.value = true
+                                            TrackingState.currentPostedSpeed.value = markerSpeed
+                                        }
+                                        speakPrompt(if (advance) "$markerSpeed kilometre advance sign marked" else "$markerSpeed kilometre zone start marked")
+                                    }
+                                }
+                            }) { Text("Set") }
                     }
                     if (driverAlert?.kind == "red_light_camera_remove_available" && driverAlert?.markerId != null) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

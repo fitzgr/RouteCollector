@@ -583,11 +583,7 @@ private fun RouteCollectorScreen() {
     val shadowLeftBlindspot by TrackingState.shadowLeftBlindspot.collectAsStateWithLifecycle()
     val shadowRightBlindspot by TrackingState.shadowRightBlindspot.collectAsStateWithLifecycle()
     val shadowBlindspotStatus by TrackingState.shadowBlindspotStatus.collectAsStateWithLifecycle()
-    var showCommaSoftwareManager by remember { mutableStateOf(false) }
-    if (showCommaSoftwareManager) {
-        CommaSoftwareManagerScreen(shadowEndpoint.trim()) { showCommaSoftwareManager = false }
-    }
-    // One saved destination for the settings subpage, independent of live telemetry.
+    // One saved destination for Comma settings, independent of live telemetry.
     var telemetryPage by rememberSaveable { mutableStateOf("") }
     var consoleEnabled by remember { mutableStateOf(false) }
     var consoleStatus by remember { mutableStateOf("Off") }
@@ -1107,6 +1103,7 @@ private fun RouteCollectorScreen() {
             if (telemetryPage.isNotEmpty()) telemetryPage = "" else showSettings = false
         }
         when (telemetryPage) {
+            "csm" -> CommaSoftwareManagerScreen(shadowEndpoint.trim()) { telemetryPage = "" }
             "live" -> LiveVehicleTelemetryScreen(shadowEndpoint.trim(), shadowToken) { telemetryPage = "" }
             "streams" -> TelemetryStreamsScreen(shadowEndpoint.trim(), shadowToken) { telemetryPage = "" }
             else -> Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -1426,7 +1423,7 @@ private fun RouteCollectorScreen() {
                             ) { Text("Test connection (no car control)") }
                             Text("Bridge status: $shadowStatus", style = MaterialTheme.typography.bodySmall)
                             HorizontalDivider()
-                            OutlinedButton(onClick = { showSettings = false; showCommaSoftwareManager = true }) { Text("Comma 4 Software Manager") }
+                            OutlinedButton(onClick = { telemetryPage = "csm" }) { Text("Comma 4 Software Manager") }
                             OutlinedButton(onClick = { telemetryPage = "live" }) {
                                 Text("Live Vehicle Telemetry")
                             }

@@ -26,13 +26,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import com.grant.routecollector.integration.DriveBuddyUpdater
 import com.grant.routecollector.integration.ReceiverBackoff
-import com.grant.routecollector.ui.CommaSoftwareManagerScreen
-import com.grant.routecollector.ui.LiveVehicleTelemetryScreen
+import com.grant.routecollector.ui.CommaSettingsNavigation
+import com.grant.routecollector.ui.CommaSettingsPage
 import com.grant.routecollector.ui.BlindspotEdges
 import com.grant.routecollector.ui.liveBlindspotIndicators
 import com.grant.routecollector.ui.TestBlindspotIndicators
 import com.grant.routecollector.integration.ToyotaBsmSample
-import com.grant.routecollector.ui.TelemetryStreamsScreen
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -583,8 +582,6 @@ private fun RouteCollectorScreen() {
     val shadowLeftBlindspot by TrackingState.shadowLeftBlindspot.collectAsStateWithLifecycle()
     val shadowRightBlindspot by TrackingState.shadowRightBlindspot.collectAsStateWithLifecycle()
     val shadowBlindspotStatus by TrackingState.shadowBlindspotStatus.collectAsStateWithLifecycle()
-    // One saved destination for Comma settings, independent of live telemetry.
-    var telemetryPage by rememberSaveable { mutableStateOf("") }
     var consoleEnabled by remember { mutableStateOf(false) }
     var consoleStatus by remember { mutableStateOf("Off") }
     var consoleLines by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -1099,14 +1096,8 @@ private fun RouteCollectorScreen() {
     // Do not open or replace a platform dialog when navigating the Comma settings.
     // A full-screen activity destination survives map/telemetry recompositions.
     if (showSettings) {
-        androidx.activity.compose.BackHandler {
-            if (telemetryPage.isNotEmpty()) telemetryPage = "" else showSettings = false
-        }
-        when (telemetryPage) {
-            "csm" -> CommaSoftwareManagerScreen(shadowEndpoint.trim()) { telemetryPage = "" }
-            "live" -> LiveVehicleTelemetryScreen(shadowEndpoint.trim(), shadowToken) { telemetryPage = "" }
-            "streams" -> TelemetryStreamsScreen(shadowEndpoint.trim(), shadowToken) { telemetryPage = "" }
-            else -> Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        CommaSettingsNavigation(shadowEndpoint.trim(), shadowToken, onCloseSettings = { showSettings = false }) { openCommaPage ->
+            Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                                 Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                         Text("Drive Buddy settings", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
@@ -1423,11 +1414,11 @@ private fun RouteCollectorScreen() {
                             ) { Text("Test connection (no car control)") }
                             Text("Bridge status: $shadowStatus", style = MaterialTheme.typography.bodySmall)
                             HorizontalDivider()
-                            OutlinedButton(onClick = { telemetryPage = "csm" }) { Text("Comma 4 Software Manager") }
-                            OutlinedButton(onClick = { telemetryPage = "live" }) {
+                            OutlinedButton(onClick = { openCommaPage(CommaSettingsPage.CSM) }) { Text("Comma 4 Software Manager") }
+                            OutlinedButton(onClick = { openCommaPage(CommaSettingsPage.LIVE) }) {
                                 Text("Live Vehicle Telemetry")
                             }
-                            OutlinedButton(onClick = { telemetryPage = "streams" }) {
+                            OutlinedButton(onClick = { openCommaPage(CommaSettingsPage.STREAMS) }) {
                                 Text("Telemetry Streams")
                             }
                             Text("Comma receiver console (read-only)", style = MaterialTheme.typography.labelLarge)
@@ -1490,7 +1481,7 @@ private fun RouteCollectorScreen() {
                             }
                         }, modifier = Modifier.height(34.dp), colors = ButtonDefaults.buttonColors(containerColor = if (activeDriveId == null) Color(0xFFDDEEDD) else Color(0xFFF4C7C3), contentColor = Color(0xFF263238)), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text(if (activeDriveId == null) "▶ Start" else "■ Stop", style = MaterialTheme.typography.bodySmall) }
                         Button(onClick = { showHistory = true }, modifier = Modifier.height(34.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE0E0E0), contentColor = Color(0xFF37474F)), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("History", style = MaterialTheme.typography.bodySmall) }
-                        TextButton(onClick = { settingsSection = "Update"; telemetryPage = ""; showSettings = true },
+                        TextButton(onClick = { settingsSection = "Update"; showSettings = true },
                             modifier = Modifier.size(34.dp).semantics { contentDescription = "Settings" },
                             contentPadding = PaddingValues(0.dp)) { Text("\u2699") }
                     }

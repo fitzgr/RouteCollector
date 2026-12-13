@@ -10,7 +10,9 @@ val localProperties = Properties().apply {
     val file = rootProject.file("local.properties")
     if (file.exists()) file.inputStream().use(::load)
 }
-val mapsApiKey = localProperties.getProperty("MAPS_API_KEY", "")
+val mapsApiKey = providers.environmentVariable("MAPS_API_KEY").orNull
+    ?.takeIf { it.isNotBlank() }
+    ?: localProperties.getProperty("MAPS_API_KEY", "")
 val gitCommitShort = providers.exec {
     commandLine("git", "rev-parse", "--short=7", "HEAD")
 }.standardOutput.asText.map { it.trim() }.getOrElse("unknown")

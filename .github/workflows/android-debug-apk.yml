@@ -45,7 +45,18 @@ jobs:
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
 
+      - name: Verify Google Maps configuration
+        env:
+          MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
+        run: |
+          if [ -z "$MAPS_API_KEY" ]; then
+            echo "::error::MAPS_API_KEY is missing. Configure a restricted Android Maps key before publishing."
+            exit 1
+          fi
+
       - name: Build debug APK
+        env:
+          MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
         run: |
           echo "BUILD_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
           ./gradlew testDebugUnitTest assembleDebug

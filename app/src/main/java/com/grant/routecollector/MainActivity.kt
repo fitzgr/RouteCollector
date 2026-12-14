@@ -74,6 +74,7 @@ import kotlin.math.roundToInt
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import com.grant.routecollector.integration.DriveBuddyShadowClient
 import com.grant.routecollector.integration.TomTomTraffic
 import androidx.core.content.ContextCompat
@@ -1460,15 +1461,15 @@ private fun RouteCollectorScreen() {
                 Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text("Drive Buddy", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f, fill = false))
+                            Text("Drive Buddy", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                             Icon(
                                 painter = painterResource(if (commaConnected || commaDiscoveryVerified) R.drawable.ic_comma_connected else R.drawable.ic_comma_disconnected),
                                 contentDescription = when { commaConnected -> "Comma 4 connected, telemetry fresh"; commaDiscoveryVerified -> "Comma 4 connected, telemetry not verified"; autoDiscover && discoveryStatus == "Searching for Comma..." -> "Comma 4 connection checking"; else -> "Comma 4 disconnected" },
                                 tint = when { commaConnected || commaDiscoveryVerified -> Color(0xFF2EAD52); autoDiscover && discoveryStatus == "Searching for Comma..." -> Color(0xFFFFB300); else -> MaterialTheme.colorScheme.onSurfaceVariant },
-                                modifier = Modifier.size(25.dp)
+                                modifier = Modifier.size(22.dp)
                             )
                         }
-                        Text(BuildConfig.GIT_COMMIT_SHORT, style = MaterialTheme.typography.labelSmall)
+                        Text(BuildConfig.GIT_COMMIT_SHORT, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), maxLines = 1, softWrap = false)
                         Button(onClick = {
                             if (TrackingState.activeDriveId.value == null) {
                                 autoStartArmed = true
@@ -1479,10 +1480,10 @@ private fun RouteCollectorScreen() {
                                 TrackingState.postDriverAlert("Drive saved", kind = "drive_saved")
                                 context.stopService(Intent(context, CollectorOverlayService::class.java)); context.stopService(Intent(context, RouteMarkerMapOverlayService::class.java))
                             }
-                        }, modifier = Modifier.height(34.dp), colors = ButtonDefaults.buttonColors(containerColor = if (activeDriveId == null) Color(0xFFDDEEDD) else Color(0xFFF4C7C3), contentColor = Color(0xFF263238)), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text(if (activeDriveId == null) "▶ Start" else "■ Stop", style = MaterialTheme.typography.bodySmall) }
-                        Button(onClick = { showHistory = true }, modifier = Modifier.height(34.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE0E0E0), contentColor = Color(0xFF37474F)), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("History", style = MaterialTheme.typography.bodySmall) }
+                        }, modifier = Modifier.height(48.dp), colors = ButtonDefaults.buttonColors(containerColor = if (activeDriveId == null) Color(0xFFDDEEDD) else Color(0xFFF4C7C3), contentColor = Color(0xFF263238)), contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp)) { Text(if (activeDriveId == null) "Start" else "Stop", style = MaterialTheme.typography.bodySmall, maxLines = 1, softWrap = false) }
+                        Button(onClick = { showHistory = true }, modifier = Modifier.height(48.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE0E0E0), contentColor = Color(0xFF37474F)), contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp)) { Text("History", style = MaterialTheme.typography.bodySmall, maxLines = 1, softWrap = false) }
                         TextButton(onClick = { settingsSection = "Update"; showSettings = true },
-                            modifier = Modifier.size(34.dp).semantics { contentDescription = "Settings" },
+                            modifier = Modifier.size(48.dp).semantics { contentDescription = "Settings" },
                             contentPadding = PaddingValues(0.dp)) { Text("\u2699") }
                     }
                     if (recentZones.isNotEmpty()) {

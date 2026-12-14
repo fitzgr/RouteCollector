@@ -40,6 +40,7 @@ object TrackingState {
     val latestLat = MutableStateFlow<Double?>(null)
     val latestLon = MutableStateFlow<Double?>(null)
     val latestSpeedKph = MutableStateFlow<Float?>(null)
+    val gpsSpeedDiagnostic = MutableStateFlow<Pair<Float, Long>?>(null)
     internal val liveSpeed = MutableStateFlow<LiveSpeed?>(null)
     val latestBearingDegrees = MutableStateFlow<Float?>(null)
     val currentPostedSpeed = MutableStateFlow<Int?>(null)

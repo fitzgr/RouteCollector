@@ -56,6 +56,7 @@ internal fun blindspotTelemetryValue(fields: Map<String, String>, field: String)
 internal val telemetryPilotSignals = listOf(
     Triple("vEgo", "Vehicle speed (wheel estimate)", "km/h"),
     Triple("vEgoCluster", "Comma display speed (estimate)", "km/h"),
+    Triple("toyotaCanSpeedKph", "Toyota CAN vehicle speed (diagnostic)", "km/h"),
     Triple("cruiseState.speed", "Toyota cruise set speed", "km/h"),
     Triple("cruiseState.speedCluster", "Toyota displayed cruise set speed", "km/h"),
     Triple("vCruise", "openpilot cruise set speed", "km/h"),

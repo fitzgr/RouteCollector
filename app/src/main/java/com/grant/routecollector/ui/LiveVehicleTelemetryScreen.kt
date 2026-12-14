@@ -1,6 +1,7 @@
 package com.grant.routecollector.ui
 
 import android.os.SystemClock
+import com.grant.routecollector.data.TrackingState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -30,6 +31,7 @@ private const val LOG_LIMIT = 120
 @Composable
 internal fun LiveVehicleTelemetryScreen(endpoint: String, token: String, onClose: () -> Unit) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val gpsSample by TrackingState.gpsSpeedDiagnostic.collectAsState()
     val configured = (endpoint.startsWith("https://") || endpoint.startsWith("http://")) &&
         endpoint.endsWith("/v1/advisory") && token.length >= 16
     var paused by rememberSaveable { mutableStateOf(false) }
@@ -173,9 +175,12 @@ internal fun LiveVehicleTelemetryScreen(endpoint: String, token: String, onClose
                 item {
                     val sample = entries.firstOrNull()?.takeIf { status == "Live" && !paused }
                     Text("Speed comparison", style = MaterialTheme.typography.labelLarge)
+                    val gpsKph = gpsSample?.takeIf { !paused && SystemClock.elapsedRealtime() - it.second in 0L..2500L }?.first
+                    Text("Phone GPS speed: ${gpsKph?.let { "%.1f km/h".format(Locale.CANADA, it) } ?: "Unavailable (recording required)"}", style = MaterialTheme.typography.bodySmall)
+                    Text("Toyota CAN speed is experimental; dashboard match not yet verified.", style = MaterialTheme.typography.bodySmall)
                     telemetryPilotSignals.filter { it.third == "km/h" }.forEach { (field, label, _) ->
                         val raw = sample?.fields?.get(field)?.toDoubleOrNull()?.takeIf { it.isFinite() }
-                        val kph = raw?.let { if (field == "vCruise" || field == "vCruiseCluster") it else it * 3.6 }
+                        val kph = raw?.let { if (field in setOf("vCruise", "vCruiseCluster", "toyotaCanSpeedKph")) it else it * 3.6 }
                         Text("$label: ${kph?.let { "%.1f km/h".format(Locale.CANADA, it) } ?: "Unavailable"}", style = MaterialTheme.typography.bodySmall)
                     }
                 }

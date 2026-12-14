@@ -231,7 +231,7 @@ internal class CommaSoftwareManager(context: Context) {
             git merge-base --is-ancestor HEAD "$target" || { echo "Not a fast-forward"; exit 1; }
             if ! git diff --quiet HEAD "$target" -- . ':!openpilot/drivebuddy_shadow/**'; then
                 # Permit only the reviewed CI test-list change, never arbitrary workflow edits.
-                test "$target" = "f4ebeb20e1c5716bf69c122ca6fd5a8cc0f3d992" &&
+                { test "$target" = "f4ebeb20e1c5716bf69c122ca6fd5a8cc0f3d992" || test "$target" = "1d2cd214d9cfb1a960bccd9d5fd9cf0688b0b18d"; } &&
                 test "$dollar(git rev-parse "${target}:.github/workflows/drivebuddy-shadow-validation.yml")" = "f47ecc29b259f3a71cbae122d689c8580d91e643" &&
                 git diff --quiet HEAD "$target" -- . ':!openpilot/drivebuddy_shadow/**' ':!.github/workflows/drivebuddy-shadow-validation.yml' ||
                     { echo "Update touches files outside the read-only bridge; manual review required"; exit 1; }

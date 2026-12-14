@@ -727,6 +727,29 @@ private fun RouteCollectorScreen() {
         }
     }
 
+    fun stopDriveRecording() {
+        autoStartArmed = false
+        if (TrackingState.activeDriveId.value != null) {
+            context.startService(Intent(context, DriveTrackingService::class.java).apply { action = DriveTrackingService.ACTION_STOP })
+            TrackingState.postDriverAlert("Drive saved", kind = "drive_saved")
+            context.stopService(Intent(context, CollectorOverlayService::class.java))
+            context.stopService(Intent(context, RouteMarkerMapOverlayService::class.java))
+        }
+    }
+
+    suspend fun stopDriveForReceiverUpdate() {
+        autoStartArmed = false
+        check(withTimeoutOrNull(12_000L) {
+            snapshotFlow { autoStartInProgress }.first { !it }
+            true
+        } == true) { "Drive recording is still starting; retry when stopped" }
+        stopDriveRecording()
+        check(withTimeoutOrNull(10_000L) {
+            TrackingState.activeDriveId.first { it == null }
+            true
+        } == true) { "Drive recording did not stop; receiver installation cancelled" }
+    }
+
     // Trigger on a fresh connection, not every telemetry sample or every time
     // an existing drive ends. The manual Stop switch still disarms auto-start.
     LaunchedEffect(commaConnected, autoStartArmed, locationPermissionGranted) {
@@ -1109,7 +1132,8 @@ private fun RouteCollectorScreen() {
     // Do not open or replace a platform dialog when navigating the Comma settings.
     // A full-screen activity destination survives map/telemetry recompositions.
     if (showSettings) {
-        CommaSettingsNavigation(shadowEndpoint.trim(), shadowToken, onCloseSettings = { showSettings = false }) { openCommaPage ->
+        CommaSettingsNavigation(shadowEndpoint.trim(), shadowToken, onCloseSettings = { showSettings = false },
+            stopRecordingForUpdate = { stopDriveForReceiverUpdate() }) { openCommaPage ->
             Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                                 Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1487,10 +1511,7 @@ private fun RouteCollectorScreen() {
                                 autoStartArmed = true
                                 startDrive()
                             } else {
-                                autoStartArmed = false
-                                context.startService(Intent(context, DriveTrackingService::class.java).apply { action = DriveTrackingService.ACTION_STOP })
-                                TrackingState.postDriverAlert("Drive saved", kind = "drive_saved")
-                                context.stopService(Intent(context, CollectorOverlayService::class.java)); context.stopService(Intent(context, RouteMarkerMapOverlayService::class.java))
+                                stopDriveRecording()
                             }
                         }, modifier = Modifier.height(48.dp), colors = ButtonDefaults.buttonColors(containerColor = if (activeDriveId == null) Color(0xFFDDEEDD) else Color(0xFFF4C7C3), contentColor = Color(0xFF263238)), contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp)) { Text(if (activeDriveId == null) "Start" else "Stop", style = MaterialTheme.typography.bodySmall, maxLines = 1, softWrap = false) }
                         Button(onClick = { showHistory = true }, modifier = Modifier.height(48.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE0E0E0), contentColor = Color(0xFF37474F)), contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp)) { Text("History", style = MaterialTheme.typography.bodySmall, maxLines = 1, softWrap = false) }

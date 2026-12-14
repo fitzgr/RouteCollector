@@ -13,6 +13,7 @@ internal fun CommaSettingsNavigation(
     endpoint: String,
     token: String,
     onCloseSettings: () -> Unit,
+    stopRecordingForUpdate: suspend () -> Unit,
     settings: @Composable ((CommaSettingsPage) -> Unit) -> Unit,
 ) {
     var pageName by rememberSaveable { mutableStateOf(CommaSettingsPage.SETTINGS.name) }
@@ -27,7 +28,7 @@ internal fun CommaSettingsNavigation(
     BackHandler { if (page == CommaSettingsPage.SETTINGS) onCloseSettings() else closePage() }
     when (page) {
         CommaSettingsPage.SETTINGS -> settings(navigate)
-        CommaSettingsPage.CSM -> CommaSoftwareManagerScreen(endpoint, closePage)
+        CommaSettingsPage.CSM -> CommaSoftwareManagerScreen(endpoint, closePage, stopRecordingForUpdate)
         CommaSettingsPage.LIVE -> LiveVehicleTelemetryScreen(endpoint, token, closePage)
         CommaSettingsPage.STREAMS -> TelemetryStreamsScreen(endpoint, token, closePage)
     }

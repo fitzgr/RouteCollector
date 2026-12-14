@@ -20,7 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun CommaSoftwareManagerScreen(endpoint: String, onClose: () -> Unit) {
+internal fun CommaSoftwareManagerScreen(endpoint: String, onClose: () -> Unit, stopRecordingForUpdate: suspend () -> Unit) {
     val context = LocalContext.current
     val managerResult = remember(context) { runCatching { CommaSoftwareManager(context) } }
     val manager = managerResult.getOrNull()
@@ -104,11 +104,13 @@ internal fun CommaSoftwareManagerScreen(endpoint: String, onClose: () -> Unit) {
             }) { Text("Check for updates") }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = confirmed, enabled = !busy, onCheckedChange = { confirmed = it })
-                Text("Parked, ignition OFF, Comma still powered. Drive Buddy recording stopped.")
+                Text("Parked, ignition OFF, Comma still powered. Install stops Drive Buddy recording automatically.")
             }
             Button(enabled = canConnect && confirmed && installed?.offroad == true && candidate != null && candidate != installed?.sha, onClick = {
-                run("Installing validated receiver update") {
-                    check(TrackingState.activeDriveId.value == null) { "Stop Drive Buddy recording first" }
+                run("Stopping Drive Buddy recording and installing validated receiver update") {
+                    stopRecordingForUpdate()
+                    check(TrackingState.activeDriveId.value == null) { "Drive Buddy recording is still active; installation cancelled" }
+                    console = "Installing validated receiver update"
                     val target = requireNotNull(candidate)
                     val old = requireNotNull(installed).sha
                     val output = withContext(Dispatchers.IO) { manager.install(requireNotNull(host), pin.trim(), old, target) }
@@ -126,7 +128,7 @@ internal fun CommaSoftwareManagerScreen(endpoint: String, onClose: () -> Unit) {
                     console = "Restart command returned. Check for updates again after Comma reconnects."
                 }
             }) { Text("Restart Comma 4") }
-            Text("Only validated fast-forward changes within the read-only receiver are eligible. No forced updates, arbitrary commands or automatic restart.", style = MaterialTheme.typography.bodySmall)
+            Text("Only validated fast-forward changes within the read-only receiver and the explicitly reviewed CI test-list change are eligible. No forced updates, arbitrary commands or automatic restart.", style = MaterialTheme.typography.bodySmall)
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             Text("Installation console", style = MaterialTheme.typography.titleMedium)
             Text(console, style = MaterialTheme.typography.bodySmall)

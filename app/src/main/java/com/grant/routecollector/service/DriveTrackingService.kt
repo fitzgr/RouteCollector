@@ -790,6 +790,7 @@ class DriveTrackingService : Service(), TextToSpeech.OnInitListener, SensorEvent
         }
         if (active && inCrossing && fact.id !in verifiedCameraMarkerIds) {
             verifiedCameraMarkerIds += fact.id
+            TrackingState.rememberZone(fact.id, "camera", "Red-light camera here", fact.note)
             TrackingState.postDriverAlert(text = "Red light camera", kind = "red_light_camera_remove_available", markerId = fact.id)
         }
     }

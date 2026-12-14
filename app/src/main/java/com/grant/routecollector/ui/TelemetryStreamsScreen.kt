@@ -56,6 +56,10 @@ internal fun blindspotTelemetryValue(fields: Map<String, String>, field: String)
 internal val telemetryPilotSignals = listOf(
     Triple("vEgo", "Vehicle speed (wheel estimate)", "km/h"),
     Triple("vEgoCluster", "Comma display speed (estimate)", "km/h"),
+    Triple("cruiseState.speed", "Toyota cruise set speed", "km/h"),
+    Triple("cruiseState.speedCluster", "Toyota displayed cruise set speed", "km/h"),
+    Triple("vCruise", "openpilot cruise set speed", "km/h"),
+    Triple("vCruiseCluster", "openpilot displayed cruise set speed", "km/h"),
     Triple("aEgo", "Acceleration", "m/s²"),
     Triple("steeringAngleDeg", "Steering angle", "°"),
 )
@@ -114,10 +118,10 @@ internal fun TelemetryStreamsScreen(endpoint: String, token: String, onClose: ()
                                                 sample.fields[field]?.takeIf { it.toDoubleOrNull()?.isFinite() == true }
                                                     ?.let { field to it }
                                             }.toMap() + sample.fields.filter { (key, value) ->
-                                                key in blindspotTelemetryFields && (value == "true" || value == "false")
+                                                (key in blindspotTelemetryFields || key in setOf("cruiseState.enabled", "cruiseState.available")) && (value == "true" || value == "false")
                                             })
                                         }
-                                    } else client.readControlsTelemetry()
+                                    } else if (name == "controlsState") client.readControlsTelemetry() else client.readAuxTelemetry(name)
                                 }
                                 val console = consoles[name] ?: TelemetryConsole()
                                 statuses[name] = when {
@@ -224,7 +228,7 @@ internal fun TelemetryStreamsScreen(endpoint: String, token: String, onClose: ()
                             val raw = console?.latest?.fields?.get(field)?.toDoubleOrNull().takeIf { active }
                             val value = when {
                                 raw == null -> "Unavailable"
-                                field == "vEgo" || field == "vEgoCluster" -> "%.1f %s".format(Locale.CANADA, raw * 3.6, unit)
+                                field in setOf("vEgo", "vEgoCluster", "cruiseState.speed", "cruiseState.speedCluster") -> "%.1f %s".format(Locale.CANADA, raw * 3.6, unit)
                                 else -> "%.2f %s".format(Locale.CANADA, raw, unit)
                             }
                             Text("$label ($field)", style = MaterialTheme.typography.labelLarge)
@@ -240,6 +244,17 @@ internal fun TelemetryStreamsScreen(endpoint: String, token: String, onClose: ()
                                 val time = DateFormat.getTimeInstance().format(Date(latest.capturedAtMs))
                                 Text("Sample: $time", style = MaterialTheme.typography.bodySmall)
                             }
+                        }
+                    }
+                    if (stream != "carState" && supported) {
+                        items(console?.latest?.fields?.entries?.toList().orEmpty()) { (field, raw) ->
+                            val value = when {
+                                field.endsWith(".dRel") -> raw.toDoubleOrNull()?.let { "%.1f m".format(Locale.CANADA, it) } ?: raw
+                                field.endsWith(".vRel") || field.endsWith(".vLead") -> raw.toDoubleOrNull()?.let { "%.1f km/h".format(Locale.CANADA, it * 3.6) } ?: raw
+                                else -> raw
+                            }
+                            Text(field, style = MaterialTheme.typography.labelLarge)
+                            Text(value, style = MaterialTheme.typography.bodyLarge)
                         }
                     }
                     if (fields.isNotEmpty()) {

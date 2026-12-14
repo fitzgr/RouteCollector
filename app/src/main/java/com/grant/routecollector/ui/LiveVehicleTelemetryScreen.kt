@@ -18,6 +18,7 @@ import com.grant.routecollector.integration.DriveBuddyShadowClient
 import com.grant.routecollector.integration.ReceiverBackoff
 import java.text.DateFormat
 import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -38,6 +39,45 @@ internal fun LiveVehicleTelemetryScreen(endpoint: String, token: String, onClose
         mutableStateOf<List<DriveBuddyShadowClient.TelemetrySnapshot>>(emptyList())
     }
     val timeFormat = remember { DateFormat.getTimeInstance(DateFormat.MEDIUM) }
+    val aux = remember(endpoint, token) { mutableStateMapOf<String, DriveBuddyShadowClient.TelemetrySnapshot>() }
+    val auxStatus = remember(endpoint, token) { mutableStateMapOf<String, String>() }
+    val auxStreams = listOf("radarState", "driverMonitoringState", "selfdriveState", "longitudinalPlan")
+    auxStreams.forEach { stream ->
+        key(stream) {
+            LaunchedEffect(endpoint, token, paused, lifecycle) {
+                if (!configured || paused) return@LaunchedEffect
+                lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    val client = DriveBuddyShadowClient(endpoint, token)
+                    val backoff = ReceiverBackoff(1000L)
+                    try {
+                        while (true) {
+                            var connected = false
+                            try {
+                                val sample = withContext(Dispatchers.IO) { client.readAuxTelemetry(stream) }
+                                connected = true
+                                if (sample != null && sample.isFresh(System.currentTimeMillis())) {
+                                    aux[stream] = sample
+                                    auxStatus[stream] = "Live"
+                                } else {
+                                    aux.remove(stream)
+                                    auxStatus[stream] = "Unavailable or stale"
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                aux.remove(stream)
+                                auxStatus[stream] = if (e.message == "HTTP 404") "Unsupported receiver" else "Unavailable"
+                            }
+                            delay(backoff.nextDelay(connected))
+                        }
+                    } finally {
+                        aux.remove(stream)
+                        auxStatus.remove(stream)
+                    }
+                }
+            }
+        }
+    }
 
     LaunchedEffect(endpoint, token, paused, lifecycle) {
         if (!configured || paused) return@LaunchedEffect
@@ -130,6 +170,28 @@ internal fun LiveVehicleTelemetryScreen(endpoint: String, token: String, onClose
                 Text(if (entries.isEmpty()) "No telemetry received yet" else "No matching signals")
             }
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    val sample = entries.firstOrNull()?.takeIf { status == "Live" && !paused }
+                    Text("Speed comparison", style = MaterialTheme.typography.labelLarge)
+                    telemetryPilotSignals.filter { it.third == "km/h" }.forEach { (field, label, _) ->
+                        val raw = sample?.fields?.get(field)?.toDoubleOrNull()?.takeIf { it.isFinite() }
+                        val kph = raw?.let { if (field == "vCruise" || field == "vCruiseCluster") it else it * 3.6 }
+                        Text("$label: ${kph?.let { "%.1f km/h".format(Locale.CANADA, it) } ?: "Unavailable"}", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                items(auxStreams) { stream ->
+                    Column {
+                        Text("$stream: ${if (paused) "Paused" else auxStatus[stream] ?: "Connecting"}", style = MaterialTheme.typography.labelLarge)
+                        if (!paused) aux[stream]?.fields?.forEach { (field, raw) ->
+                            val value = when {
+                                field.endsWith(".dRel") -> raw.toDoubleOrNull()?.let { "%.1f m".format(Locale.CANADA, it) } ?: raw
+                                field.endsWith(".vRel") || field.endsWith(".vLead") -> raw.toDoubleOrNull()?.let { "%.1f km/h".format(Locale.CANADA, it * 3.6) } ?: raw
+                                else -> raw
+                            }
+                            Text("$field: $value", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
                 items(lines) { (timestamp, readings) ->
                     Column {
                         Text(timeFormat.format(Date(timestamp)), style = MaterialTheme.typography.labelMedium)

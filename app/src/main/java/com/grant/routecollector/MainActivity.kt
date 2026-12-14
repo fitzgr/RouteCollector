@@ -622,7 +622,6 @@ private fun RouteCollectorScreen() {
     val activeRoadAlerts by TrackingState.activeRoadAlerts.collectAsStateWithLifecycle()
     val overSpeedActive by TrackingState.overSpeedActive.collectAsStateWithLifecycle()
     val walkingCountdown by TrackingState.walkingAutoStopSeconds.collectAsStateWithLifecycle()
-    val driverAlert by TrackingState.driverAlert.collectAsStateWithLifecycle()
     val recentZones by TrackingState.recentZones.collectAsStateWithLifecycle()
     val keepUntil = recentZones.firstOrNull()?.keepUntilElapsed
     val keepSeconds = key(keepUntil) {
@@ -801,6 +800,19 @@ private fun RouteCollectorScreen() {
         )
     }
 
+    suspend fun saveReviewedMarker(marker: MarkerEntity) {
+        val id = dao.insertMarker(marker)
+        val kind = when {
+            marker.kind.startsWith("community_safety_zone") -> "community"
+            marker.kind.startsWith("senior_safety_zone") -> "senior"
+            marker.kind.startsWith("passing_zone") -> "passing"
+            marker.kind == "deer_zone_enter" -> "deer"
+            marker.kind == "red_light_camera" || marker.kind == "camera" -> "camera"
+            else -> marker.kind
+        }
+        TrackingState.rememberZone(id, kind, marker.note.substringBefore(';'), marker.note)
+    }
+
     suspend fun saveBoundaryMarker(marker: MarkerEntity) {
         if (marker.kind in setOf("speed","speed_advance","community_safety_zone_start","community_safety_zone_end","senior_safety_zone_start","senior_safety_zone_end","red_light_camera","camera")) {
             val nearby = dao.markersOfKindInBox(marker.kind, marker.latitude - 0.002, marker.latitude + 0.002, marker.longitude - 0.002, marker.longitude + 0.002)
@@ -810,7 +822,7 @@ private fun RouteCollectorScreen() {
                 if (d[0] <= 120f) dao.deleteMarker(old.id)
             }
         }
-        dao.insertMarker(marker)
+        saveReviewedMarker(marker)
     }
 
     fun pairId(note: String): String? = Regex("pair=([A-Za-z0-9-]+)").find(note)?.groupValues?.getOrNull(1)
@@ -1488,30 +1500,36 @@ private fun RouteCollectorScreen() {
                     }
                     if (recentZones.isNotEmpty()) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Recent zones", style = MaterialTheme.typography.labelMedium)
+                            Text("Pending zones / markers", style = MaterialTheme.typography.labelMedium)
                             Button(onClick = {
                                 // Only dismiss the on-screen collection history. All saved road facts,
                                 // live speed context, active zones and current alerts remain unchanged.
-                                TrackingState.recentZones.value = emptyList()
+                                TrackingState.keepAllRecentZones()
                             }) { Text("Keep All (${keepSeconds}s)") }
                         }
+                        LinearProgressIndicator(
+                            progress = { keepSeconds.toFloat() / 8f },
+                            modifier = Modifier.fillMaxWidth()
+                        )
                         recentZones.forEach { zone ->
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                                val recentLabel = if (zone.kind == "passing") "Oncoming traffic" else zone.label
+                                val recentLabel = zone.label
                                 Text(recentLabel, modifier = Modifier.weight(1f), maxLines = 1)
                                 TextButton(onClick = { TrackingState.dismissRecentZone(zone.markerId) }) { Text("Keep") }
                                 TextButton(onClick = {
                                     TrackingState.dismissRecentZone(zone.markerId)
                                     scope.launch {
-                                        val facts = dao.getSpokenRoadFacts()
-                                        val targets = if (zone.pairId != null) facts.filter { pairId(it.note) == zone.pairId } else facts.filter { it.id == zone.markerId }
-                                        targets.forEach { dao.deleteMarker(it.id) }
+                                        val deleted = if (zone.pairId != null) {
+                                            dao.getSpokenRoadFacts().filter { pairId(it.note) == zone.pairId }
+                                                .sumOf { dao.deleteMarker(it.id) }
+                                        } else dao.deleteMarker(zone.markerId)
+                                        zone.pairId?.let { TrackingState.dismissRecentPair(it) }
                                         when (zone.kind) {
                                             "community", "senior", "passing" -> TrackingState.activeZoneKinds.value = TrackingState.activeZoneKinds.value - zone.kind
                                             "deer" -> TrackingState.activeRoadAlerts.value = TrackingState.activeRoadAlerts.value - "deer"
                                             "speed" -> context.startService(Intent(context, DriveTrackingService::class.java).apply { action = DriveTrackingService.ACTION_CLEAR_SPEED_ZONE })
                                         }
-                                        speakPrompt(if (targets.isNotEmpty()) "$recentLabel deleted" else "Zone already removed")
+                                        speakPrompt(if (deleted > 0) "$recentLabel deleted" else "Zone already removed")
                                     }
                                 }) { Text("Delete") }
                             }
@@ -1604,7 +1622,7 @@ private fun RouteCollectorScreen() {
                                     }
                                     val deerPairId = matchedDeer?.let { UUID.randomUUID().toString() }
                                     if (matchedDeer != null && deerPairId != null) dao.updateMarker(matchedDeer.copy(note = matchedDeer.note + "; pair=$deerPairId"))
-                                    dao.insertMarker(MarkerEntity(driveId = driveId, timestamp = System.currentTimeMillis(), latitude = point.latitude, longitude = point.longitude, kind = "deer_zone_enter", note = "Deer zone entering; bearing=${bearing?.roundToInt() ?: -1}" + (deerPairId?.let { "; pair=$it" } ?: "")))
+                                    saveReviewedMarker(MarkerEntity(driveId = driveId, timestamp = System.currentTimeMillis(), latitude = point.latitude, longitude = point.longitude, kind = "deer_zone_enter", note = "Deer zone entering; bearing=${bearing?.roundToInt() ?: -1}" + (deerPairId?.let { "; pair=$it" } ?: "")))
                                     if (matchedDeer != null) ToneGenerator(AudioManager.STREAM_NOTIFICATION, 90).apply { startTone(ToneGenerator.TONE_PROP_BEEP2, 220); android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ release() }, 300) }
                                     speakPrompt(if (matchedDeer != null) "Deer zone captured" else "Deer zone marked")
                                 }
@@ -1614,7 +1632,7 @@ private fun RouteCollectorScreen() {
                             val driveId = activeDriveId
                             if (driveId != null) scope.launch {
                                 dao.latestPoint(driveId)?.let { point ->
-                                    dao.insertMarker(MarkerEntity(driveId = driveId, timestamp = System.currentTimeMillis(), latitude = point.latitude, longitude = point.longitude, kind = "pedestrian_crossing", note = "Pedestrian crossing"))
+                                    saveReviewedMarker(MarkerEntity(driveId = driveId, timestamp = System.currentTimeMillis(), latitude = point.latitude, longitude = point.longitude, kind = "pedestrian_crossing", note = "Pedestrian crossing"))
                                     speakPrompt("Pedestrian crossing marked")
                                 }
                             }
@@ -1684,7 +1702,7 @@ private fun RouteCollectorScreen() {
                                     val isActive = "passing" in activeZones
                                     val pairKey = "active_pair_passing"
                                     val pair = if (isActive) prefs.getString(pairKey, null) ?: UUID.randomUUID().toString() else UUID.randomUUID().toString()
-                                    dao.insertMarker(MarkerEntity(driveId = driveId, timestamp = System.currentTimeMillis(), latitude = point.latitude, longitude = point.longitude, kind = if (isActive) "passing_zone_end" else "passing_zone_start", note = (if (isActive) "Passing zone end" else "Passing zone start") + "; pair=$pair; bearing=${travelBearing?.roundToInt() ?: -1}"))
+                                    saveReviewedMarker(MarkerEntity(driveId = driveId, timestamp = System.currentTimeMillis(), latitude = point.latitude, longitude = point.longitude, kind = if (isActive) "passing_zone_end" else "passing_zone_start", note = (if (isActive) "Passing zone end" else "Passing zone start") + "; pair=$pair; bearing=${travelBearing?.roundToInt() ?: -1}"))
                                     if (isActive) prefs.edit().remove(pairKey).apply() else prefs.edit().putString(pairKey, pair).apply()
                                     TrackingState.activeZoneKinds.value = if (isActive) TrackingState.activeZoneKinds.value - "passing" else TrackingState.activeZoneKinds.value + "passing"
                                     speakPrompt(if (isActive) "Passing zone end marked" else "Passing zone start marked")
@@ -1726,7 +1744,7 @@ private fun RouteCollectorScreen() {
                                     val point = dao.latestPoint(driveId)
                                     if (point != null) {
                                         val advance = markerType == "Advance sign"
-                                        dao.insertMarker(MarkerEntity(
+                                        saveReviewedMarker(MarkerEntity(
                                             driveId = driveId, timestamp = System.currentTimeMillis(),
                                             latitude = point.latitude, longitude = point.longitude,
                                             kind = if (advance) "speed_advance" else "speed",
@@ -1741,104 +1759,7 @@ private fun RouteCollectorScreen() {
                                 }
                             }) { Text("Set") }
                     }
-                    if (driverAlert?.kind == "red_light_camera_remove_available" && driverAlert?.markerId != null) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Red-light camera here", modifier = Modifier.weight(1f))
-                            TextButton(onClick = { TrackingState.driverAlert.value = null }) { Text("Keep") }
-                            TextButton(onClick = {
-                                val markerId = driverAlert?.markerId
-                                if (markerId != null) scope.launch {
-                                    dao.deleteMarker(markerId)
-                                    TrackingState.driverAlert.value = null
-                                    speakPrompt("Camera removed")
-                                }
-                            }) { Text("Remove") }
-                        }
-                    }
-                    if (postedSpeed != null || activeZones.isNotEmpty() || activeRoadAlerts.isNotEmpty()) {
-                        Text("Active zones", style = MaterialTheme.typography.labelMedium)
-                        if (postedSpeed != null) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("Speed: ${postedSpeed} km/h", modifier = Modifier.weight(1f))
-                                TextButton(onClick = {
-                                    context.startService(Intent(context, DriveTrackingService::class.java).apply {
-                                        action = DriveTrackingService.ACTION_CLEAR_SPEED_ZONE
-                                    })
-                                }) { Text("Keep") }
-                            }
-                        }
-                        if ("community" in activeZones) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("Community safety", modifier = Modifier.weight(1f))
-                                TextButton(onClick = {
-                                    TrackingState.activeZoneKinds.value = TrackingState.activeZoneKinds.value - "community"
-                                    speakPrompt("Community safety zone kept")
-                                }) { Text("Keep") }
-                                TextButton(onClick = {
-                                    scope.launch {
-                                        val deleted = deleteNearestZonePair("community")
-                                        TrackingState.activeZoneKinds.value = TrackingState.activeZoneKinds.value - "community"
-                                        speakPrompt(if (deleted) "Community safety zone deleted" else "No community safety zone found")
-                                    }
-                                }) { Text("Delete") }
-                            }
-                        }
-                        if ("senior" in activeZones) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("Senior safety", modifier = Modifier.weight(1f))
-                                TextButton(onClick = {
-                                    TrackingState.activeZoneKinds.value = TrackingState.activeZoneKinds.value - "senior"
-                                    speakPrompt("Senior safety zone kept")
-                                }) { Text("Keep") }
-                                TextButton(onClick = {
-                                    scope.launch {
-                                        val deleted = deleteNearestZonePair("senior")
-                                        TrackingState.activeZoneKinds.value = TrackingState.activeZoneKinds.value - "senior"
-                                        speakPrompt(if (deleted) "Senior safety zone deleted" else "No senior safety zone found")
-                                    }
-                                }) { Text("Delete") }
-                            }
-                        }
-                        if ("camera" in activeRoadAlerts) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("Red-light camera", modifier = Modifier.weight(1f))
-                                TextButton(onClick = {
-                                    scope.launch {
-                                        val lat = TrackingState.latestLat.value
-                                        val lon = TrackingState.latestLon.value
-                                        val nearest = if (lat != null && lon != null) dao.getSpokenRoadFacts()
-                                            .filter { it.kind == "camera" || it.kind == "red_light_camera" }
-                                            .minByOrNull { marker ->
-                                                FloatArray(1).also { android.location.Location.distanceBetween(lat, lon, marker.latitude, marker.longitude, it) }[0]
-                                            } else null
-                                        if (nearest != null) dao.deleteMarker(nearest.id)
-                                        TrackingState.activeRoadAlerts.value = TrackingState.activeRoadAlerts.value - "camera"
-                                        speakPrompt(if (nearest != null) "Red light camera removed" else "Camera alert cleared")
-                                    }
-                                }) { Text("Remove") }
-                            }
-                        }
-                        if ("deer" in activeRoadAlerts) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("Deer crossing area", modifier = Modifier.weight(1f))
-                                TextButton(onClick = {
-                                    TrackingState.activeRoadAlerts.value = TrackingState.activeRoadAlerts.value - "deer"
-                                    speakPrompt("Deer zone cleared")
-                                }) { Text("Keep") }
-                                TextButton(onClick = {
-                                    scope.launch {
-                                        val lat = TrackingState.latestLat.value
-                                        val lon = TrackingState.latestLon.value
-                                        val deer = dao.getDeerZoneMarkers()
-                                        deerDeleteTarget = if (lat != null && lon != null) deer.minByOrNull { marker ->
-                                            FloatArray(1).also { android.location.Location.distanceBetween(lat, lon, marker.latitude, marker.longitude, it) }[0]
-                                        } else null
-                                        if (deerDeleteTarget == null) speakPrompt("No deer zone found")
-                                    }
-                                }) { Text("Delete") }
-                            }
-                        }
-                    }
+
 
                 }
             }

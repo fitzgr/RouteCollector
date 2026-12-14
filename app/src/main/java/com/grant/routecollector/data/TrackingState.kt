@@ -30,8 +30,10 @@ object TrackingState {
     private val recentZoneHandler by lazy { Handler(Looper.getMainLooper()) }
     private val keepExpiredZones = Runnable {
         val now = SystemClock.elapsedRealtime()
-        recentZones.update { zones ->
-            if (zones.firstOrNull()?.keepUntilElapsed?.let { it <= now } == true) emptyList() else zones
+        synchronized(this) {
+            if (recentZones.value.firstOrNull()?.keepUntilElapsed?.let { it <= now } == true) {
+                keepAllRecentZones()
+            }
         }
     }
     val activeDriveId = MutableStateFlow<Long?>(null)
@@ -70,14 +72,32 @@ object TrackingState {
         val item = RecentZone(markerId, kind, label, pair, deadline)
         recentZones.update { zones ->
             (listOf(item) + zones.filterNot { it.markerId == markerId || it.keepUntilElapsed <= now }
-                .map { it.copy(keepUntilElapsed = deadline) }).take(3)
+                .map { it.copy(keepUntilElapsed = deadline) })
         }
         recentZoneHandler.removeCallbacks(keepExpiredZones)
         recentZoneHandler.postDelayed(keepExpiredZones, (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
     }
 
+    @Synchronized
+    fun keepAllRecentZones() {
+        val ids = recentZones.value.map { it.markerId }.toSet()
+        recentZones.value = emptyList()
+        driverAlert.update { alert ->
+            if (alert?.kind == "red_light_camera_remove_available" && alert.markerId in ids) null else alert
+        }
+    }
+
+    @Synchronized
     fun dismissRecentZone(markerId: Long) {
         recentZones.update { zones -> zones.filterNot { it.markerId == markerId } }
+        driverAlert.update { alert ->
+            if (alert?.kind == "red_light_camera_remove_available" && alert.markerId == markerId) null else alert
+        }
+    }
+
+    @Synchronized
+    fun dismissRecentPair(pairId: String) {
+        recentZones.update { zones -> zones.filterNot { it.pairId == pairId } }
     }
 
     fun postDriverAlert(text: String, kind: String = "info", markerId: Long? = null) {

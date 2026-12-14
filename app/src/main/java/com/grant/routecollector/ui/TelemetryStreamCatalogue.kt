@@ -3,10 +3,10 @@ package com.grant.routecollector.ui
 internal object TelemetryStreamCatalogue {
     const val schemaVersion = "openpilot v0.9.7"
 
-    val liveStreams = setOf("carState", "controlsState")
+    val liveStreams = setOf("carState", "controlsState", "radarState", "driverMonitoringState", "selfdriveState", "longitudinalPlan")
 
     val mainStreams = listOf(
-        "carState", "controlsState", "radarState", "modelV2", "liveLocationKalman", "navInstruction",
+        "carState", "controlsState", "radarState", "selfdriveState", "modelV2", "liveLocationKalman", "navInstruction",
     )
 
     // Service names from the v0.9.7 cereal registry, excluding the six main tabs.
@@ -30,7 +30,7 @@ internal object TelemetryStreamCatalogue {
 
     private val safetyFields = mapOf(
         "carState" to listOf(
-            "vEgo", "vEgoCluster", "aEgo", "standstill", "brakePressed", "gasPressed", "steeringPressed",
+            "vEgo", "vEgoCluster", "vCruise", "vCruiseCluster", "cruiseState.speed", "cruiseState.speedCluster", "cruiseState.available", "aEgo", "standstill", "brakePressed", "gasPressed", "steeringPressed",
             "steeringAngleDeg", "steerFaultTemporary", "steerFaultPermanent", "gearShifter",
             "doorOpen", "seatbeltUnlatched", "leftBlinker", "rightBlinker", "leftBlindspot",
             "rightBlindspot", "leftAdjacent", "leftApproaching", "rightAdjacent", "rightApproaching",
@@ -41,8 +41,8 @@ internal object TelemetryStreamCatalogue {
             "alertText2", "alertStatus", "alertSize", "alertType",
         ),
         "radarState" to listOf(
-            "radarErrors", "leadOne.status", "leadOne.dRel", "leadOne.yRel", "leadOne.vRel",
-            "leadOne.fcw", "leadTwo.status", "leadTwo.dRel", "leadTwo.yRel", "leadTwo.vRel",
+            "leadOne.present", "leadOne.dRel", "leadOne.vRel", "leadOne.vLead", "leadOne.radar",
+            "leadTwo.present", "leadTwo.dRel", "leadTwo.vRel", "leadTwo.vLead", "leadTwo.radar",
         ),
         "modelV2" to listOf(
             "frameDropPerc", "position", "laneLines", "laneLineProbs", "roadEdges", "leadsV3",
@@ -55,9 +55,10 @@ internal object TelemetryStreamCatalogue {
             "maneuverPrimaryText", "maneuverDistance", "distanceRemaining", "speedLimit",
             "speedLimitSign", "lanes",
         ),
-        "driverMonitoringState" to listOf("faceDetected", "isDistracted", "awarenessStatus"),
+        "driverMonitoringState" to listOf("alertLevel", "activePolicy", "lockout", "visionPolicyState.faceDetected", "visionPolicyState.isDistracted", "visionPolicyState.awarenessPercent", "wheeltouchPolicyState.awarenessPercent", "wheeltouchPolicyState.driverInteracting"),
+        "selfdriveState" to listOf("enabled", "active", "engageable", "state", "alertStatus"),
         "liveCalibration" to listOf("calStatus", "calPerc"),
-        "longitudinalPlan" to listOf("hasLead", "fcw"),
+        "longitudinalPlan" to listOf("hasLead", "fcw", "aTarget", "shouldStop"),
     )
 
     fun fieldsFor(stream: String): List<String> = safetyFields[stream].orEmpty()

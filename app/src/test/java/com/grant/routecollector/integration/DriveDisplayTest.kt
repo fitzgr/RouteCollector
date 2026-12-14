@@ -19,6 +19,30 @@ class DriveDisplayTest {
     }
 
     @Test
+    fun keepAllAcknowledgesPendingRowsWithoutClearingLiveZonesOrSpeed() {
+        val state = TrackingState
+        val originalZones = state.activeZoneKinds.value
+        val originalSpeed = state.currentPostedSpeed.value
+        val originalRows = state.recentZones.value
+        try {
+            state.activeZoneKinds.value = setOf("community", "senior")
+            state.currentPostedSpeed.value = 80
+            state.recentZones.value = listOf(
+                com.grant.routecollector.data.RecentZone(1, "community", "Community", keepUntilElapsed = 8000),
+                com.grant.routecollector.data.RecentZone(2, "speed", "80 km/h", keepUntilElapsed = 8000)
+            )
+            state.keepAllRecentZones()
+            assertEquals(emptyList<com.grant.routecollector.data.RecentZone>(), state.recentZones.value)
+            assertEquals(setOf("community", "senior"), state.activeZoneKinds.value)
+            assertEquals(80, state.currentPostedSpeed.value)
+        } finally {
+            state.activeZoneKinds.value = originalZones
+            state.currentPostedSpeed.value = originalSpeed
+            state.recentZones.value = originalRows
+        }
+    }
+
+    @Test
     fun waitsThreeSecondsForCarAtDriveStart() {
         val selector = LiveSpeedSelector(100)
         assertNull(selector.select(3_099, 20f))

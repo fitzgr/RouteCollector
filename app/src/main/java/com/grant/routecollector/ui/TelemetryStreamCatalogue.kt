@@ -1,12 +1,12 @@
 package com.grant.routecollector.ui
 
 internal object TelemetryStreamCatalogue {
-    const val schemaVersion = "openpilot v0.9.7"
+    const val schemaVersion = "Legacy catalogue + current Comma bridge"
 
     val liveStreams = setOf("carState", "controlsState", "radarState", "driverMonitoringState", "selfdriveState", "longitudinalPlan")
 
     val mainStreams = listOf(
-        "carState", "controlsState", "radarState", "selfdriveState", "modelV2", "liveLocationKalman", "navInstruction",
+        "carState", "controlsState", "radarState", "modelV2", "liveLocationKalman", "navInstruction",
     )
 
     // Service names from the v0.9.7 cereal registry, excluding the six main tabs.
@@ -23,7 +23,7 @@ internal object TelemetryStreamCatalogue {
         "logMessage", "longitudinalPlan", "magnetometer", "managerState", "microphone",
         "navRoute", "navThumbnail", "onroadEvents", "pandaStates", "peripheralState", "procLog",
         "qRoadEncodeData", "qRoadEncodeIdx", "qcomGnss", "roadCameraState", "roadEncodeData",
-        "roadEncodeIdx", "sendcan", "temperatureSensor", "temperatureSensor2", "testJoystick",
+        "roadEncodeIdx", "selfdriveState", "sendcan", "temperatureSensor", "temperatureSensor2", "testJoystick",
         "thumbnail", "ubloxGnss", "ubloxRaw", "uiDebug", "uiPlan", "uploaderState", "userFlag",
         "wideRoadCameraState", "wideRoadEncodeData", "wideRoadEncodeIdx",
     )

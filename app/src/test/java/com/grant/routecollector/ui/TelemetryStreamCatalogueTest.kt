@@ -39,14 +39,17 @@ class TelemetryStreamCatalogueTest {
 
     @Test fun moreMenuCompletesThePinnedServiceRegistryWithoutDuplicates() {
         val allStreams = catalogue.mainStreams + catalogue.moreStreams
-        assertEquals(73, allStreams.size)
+        assertEquals(74, allStreams.size)
         assertEquals(allStreams.size, allStreams.toSet().size)
         assertTrue(catalogue.moreStreams.containsAll(listOf("can", "sendcan", "navRoute", "customReservedRawData2")))
     }
 
     @Test fun onlyMappedStreamsArePolled() {
-        assertEquals(setOf("carState", "controlsState"), catalogue.liveStreams)
-        assertTrue(catalogue.fieldsFor("radarState").contains("leadOne.status"))
+        assertEquals(setOf("carState", "controlsState", "radarState", "driverMonitoringState", "selfdriveState", "longitudinalPlan"), catalogue.liveStreams)
+        assertTrue(catalogue.fieldsFor("radarState").contains("leadOne.present"))
         assertTrue(catalogue.fieldsFor("can").isEmpty())
+        assertTrue(catalogue.fieldsFor("carState").containsAll(listOf("cruiseState.speed", "cruiseState.speedCluster", "vCruise", "vCruiseCluster")))
+        assertTrue(catalogue.fieldsFor("radarState").contains("leadOne.dRel"))
+        assertTrue(catalogue.fieldsFor("driverMonitoringState").contains("visionPolicyState.isDistracted"))
     }
 }

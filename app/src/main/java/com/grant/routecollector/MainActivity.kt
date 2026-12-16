@@ -1141,7 +1141,7 @@ private fun RouteCollectorScreen() {
                                         TextButton(onClick = { showSettings = false }) { Text("Done") }
                                     }
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        val sections = if (BuildConfig.DEBUG) listOf("Update", "General", "Comma") else listOf("Update", "General")
+                                        val sections = if (BuildConfig.DEBUG) listOf("Update", "General", "APIs", "Comma") else listOf("Update", "General", "APIs")
                                         sections.forEach { section ->
                                             if (settingsSection == section) {
                                                 Button(onClick = { settingsSection = section }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) { Text(section, maxLines = 1) }
@@ -1305,6 +1305,7 @@ private fun RouteCollectorScreen() {
                         TextButton(onClick = { showSettings = false; showTomTomDiagnostics = true }) { Text("Traffic diagnostics") }
 
                                                 }
+                                                "APIs" -> { com.grant.routecollector.ui.HereTrafficSettings() }
                                                 "Comma" -> {
                         if (BuildConfig.DEBUG) {
                             HorizontalDivider()

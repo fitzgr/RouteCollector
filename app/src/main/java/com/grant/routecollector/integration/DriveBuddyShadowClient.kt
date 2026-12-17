@@ -116,7 +116,7 @@ class DriveBuddyShadowClient(private val endpointUrl: String, private val token:
         val trustedCarState = payload.opt("schema") == "drivebuddy.vehicle_telemetry.v1" &&
             payload.opt("mode") == "shadow_only" && payload.opt("appliedToVehicle") == false &&
             payload.opt("available") == true && payload.opt("source") == "openpilot.carState"
-        val bsm = if (trustedCarState) ToyotaBsmSample.parse(fields) else null
+        val bsm = if (trustedCarState) ToyotaBsmSample.parse(timestamp, fields) else null
         val rawRadar = if (trustedCarState) RawRadarDiagnostics.parse(timestamp, fields) else null
         return TelemetrySnapshot(timestamp, readings, bsm, rawRadar)
     }

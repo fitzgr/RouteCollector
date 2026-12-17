@@ -2,10 +2,12 @@ package com.grant.routecollector.integration
 
 import org.json.JSONObject
 
-enum class BlindspotSignal(val field: String, val label: String, val enableField: String) {
+enum class BlindspotSignal(val field: String, val label: String, val enableField: String?) {
     LEFT_ADJACENT("leftAdjacent", "Left adjacent", "bsmAdjacentEnabled"),
+    LEFT_BLINDSPOT("leftBlindspot", "Left blind spot (combined)", null),
     LEFT_APPROACHING("leftApproaching", "Left approaching", "bsmApproachingEnabled"),
     RIGHT_ADJACENT("rightAdjacent", "Right adjacent", "bsmAdjacentEnabled"),
+    RIGHT_BLINDSPOT("rightBlindspot", "Right blind spot (combined)", null),
     RIGHT_APPROACHING("rightApproaching", "Right approaching", "bsmApproachingEnabled"),
 }
 
@@ -29,38 +31,42 @@ internal data class BlindspotIndicators(
 
 @ConsistentCopyVisibility
 data class ToyotaBsmSample internal constructor(
-    val capturedAtMs: Long,
+    val carStateCapturedAtMs: Long,
+    val radarCapturedAtMs: Long?,
     private val readings: Map<BlindspotSignal, BlindspotReading>,
 ) {
-    internal fun indicators(nowMs: Long): BlindspotIndicators =
-        if (capturedAtMs in (nowMs - MAX_AGE_MS)..(nowMs + MAX_AGE_MS)) {
-            BlindspotIndicators(readings)
-        } else {
-            BlindspotIndicators()
-        }
+    internal fun indicators(nowMs: Long): BlindspotIndicators {
+        val carFresh = carStateCapturedAtMs in (nowMs - CAR_STATE_MAX_AGE_MS)..(nowMs + CAR_STATE_MAX_AGE_MS)
+        val radarFresh = radarCapturedAtMs?.let {
+            it in (nowMs - MAX_AGE_MS)..(nowMs + MAX_AGE_MS)
+        } == true
+        return BlindspotIndicators(readings.filterKeys {
+            carFresh && (it.enableField == null || radarFresh)
+        })
+    }
 
     companion object {
         internal const val MAX_AGE_MS = 2000L
+        internal const val CAR_STATE_MAX_AGE_MS = 2500L
 
-        internal fun parse(signals: JSONObject): ToyotaBsmSample? {
+        internal fun parse(carStateCapturedAtMs: Long, signals: JSONObject): ToyotaBsmSample {
             val capturedAtMs = when (val timestamp = signals.opt("bsmCapturedAtMs")) {
                 is Long -> timestamp
                 is Int -> timestamp.toLong()
-                else -> return null
-            }
-            if (capturedAtMs <= 0) return null
+                else -> null
+            }?.takeIf { it > 0 }
             val readings = BlindspotSignal.entries.associateWith { signal ->
                 when (signals.opt(signal.field)) {
                     true -> BlindspotReading.DETECTED
                     // A valid enabled radar frame with no reported detection means we are
                     // receiving it, even at low speed. It never confirms an empty lane.
-                    false -> if (signals.opt(signal.enableField) == true &&
-                        signals.opt("bsmDetectionActive") is Boolean
+                    false -> if (signal.enableField == null ||
+                        (signals.opt(signal.enableField) == true && signals.opt("bsmDetectionActive") is Boolean)
                     ) BlindspotReading.MONITORING else BlindspotReading.UNAVAILABLE
                     else -> BlindspotReading.UNAVAILABLE
                 }
             }
-            return ToyotaBsmSample(capturedAtMs, readings)
+            return ToyotaBsmSample(carStateCapturedAtMs, capturedAtMs, readings)
         }
     }
 }

@@ -12,7 +12,7 @@ import kotlinx.coroutines.delay
 import java.text.DateFormat
 import java.util.Date
 
-/** Temporary debug panel; consumes the exact same carState snapshot as the four bars. */
+/** Temporary debug panel; consumes the exact same carState snapshot as the six bars. */
 @Composable
 internal fun RawRadarDiagnosticsPanel(sample: RawRadarDiagnostics?) {
     val now by produceState(System.currentTimeMillis(), sample) {
@@ -37,14 +37,14 @@ internal fun RawRadarDiagnosticsPanel(sample: RawRadarDiagnostics?) {
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("", Modifier.weight(0.7f), style = style)
-            listOf("Adjacent", "Approaching", "Blind spot").forEach {
+            listOf("Adjacent", "Blind spot", "Approaching").forEach {
                 Text(it, Modifier.weight(1f), style = style, textAlign = TextAlign.Center, maxLines = 1)
             }
         }
         for ((label, prefix) in listOf("Left" to "left", "Right" to "right")) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(label, Modifier.weight(0.7f), style = style)
-                for (suffix in listOf("Adjacent", "Approaching", "Blindspot")) {
+                for (suffix in listOf("Adjacent", "Blindspot", "Approaching")) {
                     val reading = sample?.value(prefix + suffix, now)
                     Text(
                         reading?.toString() ?: "?",

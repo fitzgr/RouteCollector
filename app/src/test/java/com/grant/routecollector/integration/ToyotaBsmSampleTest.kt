@@ -20,7 +20,7 @@ class ToyotaBsmSampleTest {
         payload?.let { client.parseTelemetry(it.toString()) }?.toyotaBsm?.indicators(time)
             ?: BlindspotIndicators()
 
-    @Test fun allFourChannelsAreIndependentAndRequireBooleans() {
+    @Test fun allSixChannelsAreIndependentAndRequireBooleans() {
         for (detected in BlindspotSignal.entries) {
             val body = payload()
             val fields = body.getJSONObject("signals")
@@ -39,9 +39,9 @@ class ToyotaBsmSampleTest {
         val body = payload()
         val fields = body.getJSONObject("signals")
         val signal = BlindspotSignal.LEFT_ADJACENT
-        fields.put(signal.field, false).put(signal.enableField, false)
+        fields.put(signal.field, false).put(requireNotNull(signal.enableField), false)
         assertEquals(UNAVAILABLE, indicators(body)[signal])
-        fields.put(signal.enableField, true).put("bsmDetectionActive", false)
+        fields.put(requireNotNull(signal.enableField), true).put("bsmDetectionActive", false)
         assertEquals(MONITORING, indicators(body)[signal])
         fields.remove("bsmDetectionActive")
         assertEquals(UNAVAILABLE, indicators(body)[signal])
@@ -59,6 +59,22 @@ class ToyotaBsmSampleTest {
         assertEquals(UNAVAILABLE, indicators(null)[signal])
         assertEquals(UNAVAILABLE, indicators(body.put("available", false))[signal])
         assertEquals(DETECTED, indicators(body.put("available", true))[signal])
+    }
+
+    @Test fun combinedFlagsUseCarStateFreshnessIndependentlyOfRadar() {
+        val body = payload()
+        val fields = body.getJSONObject("signals")
+        fields.put("leftBlindspot", true).put("rightBlindspot", false)
+            .put("leftAdjacent", true)
+        assertEquals(DETECTED, indicators(body, now + 2001)[BlindspotSignal.LEFT_BLINDSPOT])
+        assertEquals(MONITORING, indicators(body, now + 2001)[BlindspotSignal.RIGHT_BLINDSPOT])
+        assertEquals(UNAVAILABLE, indicators(body, now + 2001)[BlindspotSignal.LEFT_ADJACENT])
+        assertEquals(UNAVAILABLE, indicators(body, now + 2501)[BlindspotSignal.LEFT_BLINDSPOT])
+        fields.remove("bsmCapturedAtMs")
+        assertEquals(DETECTED, indicators(body)[BlindspotSignal.LEFT_BLINDSPOT])
+        assertEquals(UNAVAILABLE, indicators(body)[BlindspotSignal.LEFT_ADJACENT])
+        fields.remove("leftBlindspot")
+        assertEquals(UNAVAILABLE, indicators(body)[BlindspotSignal.LEFT_BLINDSPOT])
     }
 
     @Test fun simulationExercisesEverySectionWithoutLiveData() {

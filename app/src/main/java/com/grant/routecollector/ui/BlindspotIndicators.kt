@@ -31,9 +31,15 @@ internal fun liveBlindspotIndicators(sample: ToyotaBsmSample?): BlindspotIndicat
     val current by key(sample) {
         produceState(initial) {
             if (sample != null) {
-                val untilStale = sample.capturedAtMs - System.currentTimeMillis() + ToyotaBsmSample.MAX_AGE_MS + 1
-                delay(untilStale.coerceIn(0, ToyotaBsmSample.MAX_AGE_MS * 2 + 1))
-                value = BlindspotIndicators()
+                // The combined carState flags and separate radar flags expire independently.
+                val deadlines = listOfNotNull(
+                    sample.carStateCapturedAtMs + ToyotaBsmSample.CAR_STATE_MAX_AGE_MS + 1,
+                    sample.radarCapturedAtMs?.plus(ToyotaBsmSample.MAX_AGE_MS + 1),
+                ).distinct().sorted()
+                for (deadline in deadlines) {
+                    delay((deadline - System.currentTimeMillis()).coerceAtLeast(0L))
+                    value = sample.indicators(System.currentTimeMillis())
+                }
             }
         }
     }
@@ -47,11 +53,13 @@ internal fun BoxScope.BlindspotEdges(indicators: BlindspotIndicators) {
         Column(Modifier.align(Alignment.CenterStart).fillMaxHeight().width(16.dp).padding(vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
             BlindspotBar(BlindspotSignal.LEFT_ADJACENT, indicators, Modifier.weight(1f))
+            BlindspotBar(BlindspotSignal.LEFT_BLINDSPOT, indicators, Modifier.weight(1f))
             BlindspotBar(BlindspotSignal.LEFT_APPROACHING, indicators, Modifier.weight(1f))
         }
         Column(Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(16.dp).padding(vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
             BlindspotBar(BlindspotSignal.RIGHT_ADJACENT, indicators, Modifier.weight(1f))
+            BlindspotBar(BlindspotSignal.RIGHT_BLINDSPOT, indicators, Modifier.weight(1f))
             BlindspotBar(BlindspotSignal.RIGHT_APPROACHING, indicators, Modifier.weight(1f))
         }
     }
@@ -94,7 +102,7 @@ internal fun TestBlindspotIndicators(onClose: () -> Unit) {
                         Text("Test Indicators", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                         TextButton(onClick = onClose) { Text("Done") }
                     }
-                    Text("Simulation · Top: adjacent. Bottom: approaching. Blue: monitoring data, not a clear-lane indication. Red: detected. ?: unavailable.")
+                    Text("Simulation · Top: adjacent. Middle: blind spot (combined). Bottom: approaching. Blue: monitoring data, not a clear-lane indication. Red: detected. ?: unavailable.")
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text("Simulate unavailable data", Modifier.weight(1f))
                         Switch(checked = unavailable, onCheckedChange = { unavailable = it })

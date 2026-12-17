@@ -29,6 +29,7 @@ import com.grant.routecollector.integration.ReceiverBackoff
 import com.grant.routecollector.ui.CommaSettingsNavigation
 import com.grant.routecollector.ui.CommaSettingsPage
 import com.grant.routecollector.ui.BlindspotEdges
+import com.grant.routecollector.ui.RawRadarDiagnosticsPanel
 import com.grant.routecollector.ui.liveBlindspotIndicators
 import com.grant.routecollector.ui.TestBlindspotIndicators
 import androidx.activity.ComponentActivity
@@ -1807,6 +1808,7 @@ private fun RouteCollectorScreen() {
                                 }
                             }) { Text("Set") }
                     }
+                    if (BuildConfig.DEBUG) RawRadarDiagnosticsPanel(telemetrySnapshot?.rawRadar)
 
 
                 }

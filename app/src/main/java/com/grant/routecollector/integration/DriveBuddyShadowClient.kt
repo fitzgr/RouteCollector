@@ -30,6 +30,7 @@ class DriveBuddyShadowClient(private val endpointUrl: String, private val token:
         val capturedAtMs: Long,
         val fields: Map<String, String>,
         val toyotaBsm: ToyotaBsmSample? = null,
+        val rawRadar: RawRadarDiagnostics? = null,
     ) {
         fun isFresh(nowMs: Long): Boolean = capturedAtMs in (nowMs - 2500L)..(nowMs + 2500L)
     }
@@ -112,11 +113,12 @@ class DriveBuddyShadowClient(private val endpointUrl: String, private val token:
             } else null
         }.take(32).toMap()
         require(readings.isNotEmpty()) { "Telemetry contains no signals" }
-        val bsm = if (payload.opt("schema") == "drivebuddy.vehicle_telemetry.v1" &&
+        val trustedCarState = payload.opt("schema") == "drivebuddy.vehicle_telemetry.v1" &&
             payload.opt("mode") == "shadow_only" && payload.opt("appliedToVehicle") == false &&
             payload.opt("available") == true && payload.opt("source") == "openpilot.carState"
-        ) ToyotaBsmSample.parse(fields) else null
-        return TelemetrySnapshot(timestamp, readings, bsm)
+        val bsm = if (trustedCarState) ToyotaBsmSample.parse(fields) else null
+        val rawRadar = if (trustedCarState) RawRadarDiagnostics.parse(timestamp, fields) else null
+        return TelemetrySnapshot(timestamp, readings, bsm, rawRadar)
     }
 
     /**

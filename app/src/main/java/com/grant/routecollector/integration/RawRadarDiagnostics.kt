@@ -24,6 +24,12 @@ data class RawRadarDiagnostics internal constructor(
         return values[field]
     }
 
+    internal fun displayFrame(nowMs: Long): RadarDisplayFrame = RadarDisplayFrame(
+        readings = BlindspotSignal.entries.associateWith { value(it.field, nowMs) },
+        radarTimestamp = freshRadarTimestamp(nowMs),
+        detectionActive = value("bsmDetectionActive", nowMs),
+    )
+
     companion object {
         private val fields = listOf(
             "leftAdjacent", "rightAdjacent", "leftApproaching", "rightApproaching",
@@ -42,4 +48,22 @@ data class RawRadarDiagnostics internal constructor(
                 }.toMap())
         }
     }
+}
+
+/** A single immutable frame shared by the main-screen bars and the debug table. */
+internal data class RadarDisplayFrame(
+    private val readings: Map<BlindspotSignal, Boolean?> = emptyMap(),
+    val radarTimestamp: Long? = null,
+    val detectionActive: Boolean? = null,
+) {
+    operator fun get(signal: BlindspotSignal): Boolean? = readings[signal]
+
+    val indicators: BlindspotIndicators
+        get() = BlindspotIndicators(BlindspotSignal.entries.associateWith { signal ->
+            when (get(signal)) {
+                true -> BlindspotReading.DETECTED
+                false -> BlindspotReading.MONITORING
+                null -> BlindspotReading.UNAVAILABLE
+            }
+        })
 }

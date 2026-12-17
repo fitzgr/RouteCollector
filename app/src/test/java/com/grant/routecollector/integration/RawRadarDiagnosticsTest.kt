@@ -26,6 +26,32 @@ class RawRadarDiagnosticsTest {
         assertEquals(now, sample.freshRadarTimestamp(now))
     }
 
+    @Test fun barsAlwaysMatchDisplayedRawValuesIncludingInactiveRadar() {
+        for (signal in BlindspotSignal.entries) {
+            val body = payload()
+            val fields = body.getJSONObject("signals")
+            for (channel in BlindspotSignal.entries) fields.put(channel.field, channel == signal)
+            val sample = requireNotNull(client.parseTelemetry(body.toString())?.rawRadar)
+            val frame = sample.displayFrame(now)
+            for (channel in BlindspotSignal.entries) {
+                assertEquals(channel == signal, frame[channel])
+                assertEquals(
+                    if (channel == signal) BlindspotReading.DETECTED else BlindspotReading.MONITORING,
+                    frame.indicators[channel],
+                )
+            }
+            fields.put(signal.field, false)
+            val changed = requireNotNull(client.parseTelemetry(body.toString())?.rawRadar).displayFrame(now)
+            assertEquals(false, changed[signal])
+            assertEquals(BlindspotReading.MONITORING, changed.indicators[signal])
+            fields.remove(signal.field)
+            val lost = requireNotNull(client.parseTelemetry(body.toString())?.rawRadar).displayFrame(now)
+            assertNull(lost[signal])
+            assertEquals(BlindspotReading.UNAVAILABLE, lost.indicators[signal])
+            assertEquals(BlindspotReading.UNAVAILABLE, sample.displayFrame(now + 2501).indicators[signal])
+        }
+    }
+
     @Test fun expiresRadarAndCarStateSeparatelyAndRejectsNonBooleanValues() {
         val body = payload()
         body.getJSONObject("signals").put("leftAdjacent", "true").remove("rightApproaching")

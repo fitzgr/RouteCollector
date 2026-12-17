@@ -25,18 +25,23 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
-private const val POLL_INTERVAL_MS = 500L
 private const val LOG_LIMIT = 120
 
 @Composable
-internal fun LiveVehicleTelemetryScreen(endpoint: String, token: String, onClose: () -> Unit) {
+internal fun LiveVehicleTelemetryScreen(
+    endpoint: String,
+    token: String,
+    telemetrySnapshot: DriveBuddyShadowClient.TelemetrySnapshot?,
+    telemetryStatus: String,
+    onClose: () -> Unit,
+) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val gpsSample by TrackingState.gpsSpeedDiagnostic.collectAsState()
     val configured = (endpoint.startsWith("https://") || endpoint.startsWith("http://")) &&
         endpoint.endsWith("/v1/advisory") && token.length >= 16
     var paused by rememberSaveable { mutableStateOf(false) }
     var filter by rememberSaveable { mutableStateOf("") }
-    var status by remember(endpoint, token) { mutableStateOf("Connecting…") }
+    val status = telemetryStatus
     var entries by remember(endpoint, token) {
         mutableStateOf<List<DriveBuddyShadowClient.TelemetrySnapshot>>(emptyList())
     }
@@ -81,44 +86,11 @@ internal fun LiveVehicleTelemetryScreen(endpoint: String, token: String, onClose
         }
     }
 
-    LaunchedEffect(endpoint, token, paused, lifecycle) {
-        if (!configured || paused) return@LaunchedEffect
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            val client = DriveBuddyShadowClient(endpoint, token)
-            val backoff = ReceiverBackoff(POLL_INTERVAL_MS)
-            status = "Connecting…"
-            while (true) {
-                val started = SystemClock.elapsedRealtime()
-                var connected = false
-                try {
-                    val snapshot = withContext(Dispatchers.IO) { client.readTelemetry() }
-                    status = when {
-                        snapshot == null -> "Unavailable — receiver has no telemetry"
-                        !snapshot.isFresh(System.currentTimeMillis()) -> {
-                            connected = true
-                            "Stale — receiver timestamp is outside the freshness window"
-                        }
-                        else -> {
-                            connected = true
-                            if (entries.firstOrNull() != snapshot) {
-                                entries = (listOf(snapshot) + entries).take(LOG_LIMIT)
-                            }
-                            "Live"
-                        }
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    val reason = e.message?.takeIf { it.matches(Regex("HTTP [0-9]{3}")) }
-                    status = when (reason) {
-                        "HTTP 404", "HTTP 501" -> "Unavailable — receiver does not support telemetry ($reason)"
-                        null -> "Unavailable — ${e.javaClass.simpleName}"
-                        else -> "Unavailable — $reason"
-                    }
-                }
-                val interval = backoff.nextDelay(connected)
-                delay(if (connected) (interval - (SystemClock.elapsedRealtime() - started)).coerceAtLeast(0L) else interval)
-            }
+    // Record the same live feed used by the main screen; Pause only freezes this console.
+    LaunchedEffect(telemetrySnapshot, status, paused, endpoint, token) {
+        val snapshot = telemetrySnapshot
+        if (!paused && status == "Live" && snapshot != null && entries.firstOrNull() != snapshot) {
+            entries = (listOf(snapshot) + entries).take(LOG_LIMIT)
         }
     }
 
@@ -152,8 +124,9 @@ internal fun LiveVehicleTelemetryScreen(endpoint: String, token: String, onClose
             }
             Text("Toyota blind-spot radar", style = MaterialTheme.typography.labelLarge)
             val indicators = liveBlindspotIndicators(
-                entries.firstOrNull()?.toyotaBsm?.takeIf { !paused && status == "Live" }
+                telemetrySnapshot?.toyotaBsm?.takeIf { !paused && status == "Live" }
             )
+            Text("Blue: monitoring data, not a clear-lane indication. Red: detected. ?: unavailable.", style = MaterialTheme.typography.bodySmall)
             for (signal in BlindspotSignal.entries) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(signal.label, style = MaterialTheme.typography.bodySmall)
@@ -173,7 +146,7 @@ internal fun LiveVehicleTelemetryScreen(endpoint: String, token: String, onClose
             }
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 item {
-                    val sample = entries.firstOrNull()?.takeIf { status == "Live" && !paused }
+                    val sample = telemetrySnapshot?.takeIf { status == "Live" && !paused }
                     Text("Speed comparison", style = MaterialTheme.typography.labelLarge)
                     val gpsKph = gpsSample?.takeIf { !paused && SystemClock.elapsedRealtime() - it.second in 0L..2500L }?.first
                     Text("Phone GPS speed: ${gpsKph?.let { "%.1f km/h".format(Locale.CANADA, it) } ?: "Unavailable (recording required)"}", style = MaterialTheme.typography.bodySmall)

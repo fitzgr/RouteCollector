@@ -3,6 +3,7 @@ package com.grant.routecollector.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import com.grant.routecollector.integration.DriveBuddyShadowClient
 
 internal enum class CommaSettingsPage { SETTINGS, CSM, LIVE, STREAMS }
 
@@ -12,6 +13,8 @@ internal enum class CommaSettingsPage { SETTINGS, CSM, LIVE, STREAMS }
 internal fun CommaSettingsNavigation(
     endpoint: String,
     token: String,
+    telemetrySnapshot: DriveBuddyShadowClient.TelemetrySnapshot?,
+    telemetryStatus: String,
     onCloseSettings: () -> Unit,
     stopRecordingForUpdate: suspend () -> Unit,
     settings: @Composable ((CommaSettingsPage) -> Unit) -> Unit,
@@ -29,7 +32,7 @@ internal fun CommaSettingsNavigation(
     when (page) {
         CommaSettingsPage.SETTINGS -> settings(navigate)
         CommaSettingsPage.CSM -> CommaSoftwareManagerScreen(endpoint, closePage, stopRecordingForUpdate)
-        CommaSettingsPage.LIVE -> LiveVehicleTelemetryScreen(endpoint, token, closePage)
+        CommaSettingsPage.LIVE -> LiveVehicleTelemetryScreen(endpoint, token, telemetrySnapshot, telemetryStatus, closePage)
         CommaSettingsPage.STREAMS -> TelemetryStreamsScreen(endpoint, token, closePage)
     }
 }

@@ -62,8 +62,8 @@ private fun BlindspotBar(signal: BlindspotSignal, indicators: BlindspotIndicator
     val reading = indicators[signal]
     val shape = RoundedCornerShape(4.dp)
     val color = when (reading) {
-        BlindspotReading.DETECTED -> Color(0xFFFFB300)
-        BlindspotReading.CLEAR -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)
+        BlindspotReading.DETECTED -> Color(0xFFD32F2F)
+        BlindspotReading.MONITORING -> Color(0xFF4F83CC)
         BlindspotReading.UNAVAILABLE -> MaterialTheme.colorScheme.surface
     }
     val outline = if (reading == BlindspotReading.UNAVAILABLE) {
@@ -94,7 +94,7 @@ internal fun TestBlindspotIndicators(onClose: () -> Unit) {
                         Text("Test Indicators", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                         TextButton(onClick = onClose) { Text("Done") }
                     }
-                    Text("Simulation · Top bars show adjacent vehicles. Bottom bars show approaching vehicles.")
+                    Text("Simulation · Top: adjacent. Bottom: approaching. Blue: monitoring data, not a clear-lane indication. Red: detected. ?: unavailable.")
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text("Simulate unavailable data", Modifier.weight(1f))
                         Switch(checked = unavailable, onCheckedChange = { unavailable = it })

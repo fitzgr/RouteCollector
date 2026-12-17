@@ -31,7 +31,6 @@ import com.grant.routecollector.ui.CommaSettingsPage
 import com.grant.routecollector.ui.BlindspotEdges
 import com.grant.routecollector.ui.liveBlindspotIndicators
 import com.grant.routecollector.ui.TestBlindspotIndicators
-import com.grant.routecollector.integration.ToyotaBsmSample
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -492,34 +491,60 @@ private fun RouteCollectorScreen() {
     var discoveryRevision by remember { mutableIntStateOf(0) }
     var discoveryLog by remember { mutableStateOf<List<String>>(emptyList()) }
     var discoveryDetails by remember { mutableStateOf("") }
-    var commaConnected by remember(shadowEndpoint, shadowToken) { mutableStateOf(false) }
+    // One fresh carState feed for both the edge indicators and live diagnostics.
+    var telemetrySnapshot by remember(shadowEndpoint, shadowToken) {
+        mutableStateOf<DriveBuddyShadowClient.TelemetrySnapshot?>(null)
+    }
+    var telemetryStatus by remember(shadowEndpoint, shadowToken) { mutableStateOf("Connecting…") }
+    val commaConnected = telemetrySnapshot != null
     var commaDiscoveryVerified by remember { mutableStateOf(false) }
-    var bsmSample by remember(shadowEndpoint, shadowToken) { mutableStateOf<ToyotaBsmSample?>(null) }
     var showTestIndicators by remember { mutableStateOf(false) }
     val discoveryLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(shadowEndpoint, shadowToken, discoveryLifecycle) {
-        commaConnected = false
+        telemetrySnapshot = null
         val endpoint = shadowEndpoint.trim()
         if (!BuildConfig.DEBUG || !endpoint.endsWith("/v1/advisory") ||
-            !(endpoint.startsWith("http://") || endpoint.startsWith("https://")) || shadowToken.length < 16) return@LaunchedEffect
+            !(endpoint.startsWith("http://") || endpoint.startsWith("https://")) || shadowToken.length < 16) {
+            telemetryStatus = "Unavailable — enter receiver URL and token"
+            return@LaunchedEffect
+        }
         discoveryLifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
             try {
                 val client = DriveBuddyShadowClient(endpoint, shadowToken)
+                val backoff = ReceiverBackoff(500L)
+                telemetryStatus = "Connecting…"
                 while (true) {
-                    val snapshot = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        try { client.readTelemetry() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+                    val started = SystemClock.elapsedRealtime()
+                    var reachable = false
+                    try {
+                        val snapshot = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            client.readTelemetry()
+                        }
+                        reachable = true
+                        val fresh = snapshot?.takeIf { it.isFresh(System.currentTimeMillis()) }
+                        telemetrySnapshot = fresh
+                        telemetryStatus = when {
+                            snapshot == null -> "Unavailable — receiver has no telemetry"
+                            fresh == null -> "Stale — receiver timestamp is outside the freshness window"
+                            else -> "Live"
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        telemetrySnapshot = null
+                        val reason = e.message?.takeIf { it.matches(Regex("HTTP [0-9]{3}")) }
+                        telemetryStatus = "Unavailable — ${reason ?: e.javaClass.simpleName}"
                     }
-                    commaConnected = snapshot?.isFresh(System.currentTimeMillis()) == true
-                    bsmSample = snapshot?.takeIf { commaConnected }?.toyotaBsm
-                    delay(1000L)
+                    val interval = backoff.nextDelay(reachable)
+                    delay(if (reachable) (interval - (SystemClock.elapsedRealtime() - started)).coerceAtLeast(0L) else interval)
                 }
             } finally {
-                bsmSample = null
-                commaConnected = false
+                telemetrySnapshot = null
+                telemetryStatus = "Unavailable — telemetry paused or disconnected"
             }
         }
     }
-    val liveIndicators = liveBlindspotIndicators(bsmSample)
+    val liveIndicators = liveBlindspotIndicators(telemetrySnapshot?.toyotaBsm)
     if (showTestIndicators) TestBlindspotIndicators { showTestIndicators = false }
     // Restart discovery immediately when a drive starts (GPS/motion, Comma or manual).
     // Keep the trusted-hotspot opt-in; recording never depends on finding a receiver.
@@ -1132,7 +1157,8 @@ private fun RouteCollectorScreen() {
     // Do not open or replace a platform dialog when navigating the Comma settings.
     // A full-screen activity destination survives map/telemetry recompositions.
     if (showSettings) {
-        CommaSettingsNavigation(shadowEndpoint.trim(), shadowToken, onCloseSettings = { showSettings = false },
+        CommaSettingsNavigation(shadowEndpoint.trim(), shadowToken, telemetrySnapshot, telemetryStatus,
+            onCloseSettings = { showSettings = false },
             stopRecordingForUpdate = { stopDriveForReceiverUpdate() }) { openCommaPage ->
             Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                                 Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

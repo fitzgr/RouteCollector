@@ -10,7 +10,7 @@ enum class BlindspotSignal(val field: String, val label: String, val enableField
 }
 
 enum class BlindspotReading(val label: String) {
-    DETECTED("Detected"), CLEAR("Not detected"), UNAVAILABLE("Unavailable"),
+    DETECTED("Detected"), MONITORING("Monitoring (no detection reported)"), UNAVAILABLE("Unavailable"),
 }
 
 internal data class BlindspotIndicators(
@@ -21,7 +21,7 @@ internal data class BlindspotIndicators(
     companion object {
         fun test(selected: Set<BlindspotSignal>) = BlindspotIndicators(
             BlindspotSignal.entries.associateWith {
-                if (it in selected) BlindspotReading.DETECTED else BlindspotReading.CLEAR
+                if (it in selected) BlindspotReading.DETECTED else BlindspotReading.MONITORING
             }
         )
     }
@@ -52,9 +52,11 @@ data class ToyotaBsmSample internal constructor(
             val readings = BlindspotSignal.entries.associateWith { signal ->
                 when (signals.opt(signal.field)) {
                     true -> BlindspotReading.DETECTED
+                    // A valid enabled radar frame with no reported detection means we are
+                    // receiving it, even at low speed. It never confirms an empty lane.
                     false -> if (signals.opt(signal.enableField) == true &&
-                        signals.opt("bsmDetectionActive") == true
-                    ) BlindspotReading.CLEAR else BlindspotReading.UNAVAILABLE
+                        signals.opt("bsmDetectionActive") is Boolean
+                    ) BlindspotReading.MONITORING else BlindspotReading.UNAVAILABLE
                     else -> BlindspotReading.UNAVAILABLE
                 }
             }

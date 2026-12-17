@@ -26,7 +26,7 @@ class ToyotaBsmSampleTest {
             val fields = body.getJSONObject("signals")
             BlindspotSignal.entries.forEach { fields.put(it.field, it == detected) }
             BlindspotSignal.entries.forEach {
-                assertEquals(if (it == detected) DETECTED else CLEAR, indicators(body)[it])
+                assertEquals(if (it == detected) DETECTED else MONITORING, indicators(body)[it])
             }
             fields.put(detected.field, "true")
             assertEquals(UNAVAILABLE, indicators(body)[detected])
@@ -35,13 +35,15 @@ class ToyotaBsmSampleTest {
         }
     }
 
-    @Test fun missingMetadataDisabledRadarAndLowSpeedCannotConfirmClear() {
+    @Test fun missingMetadataAndDisabledRadarUnavailableButLowSpeedStillMonitors() {
         val body = payload()
         val fields = body.getJSONObject("signals")
         val signal = BlindspotSignal.LEFT_ADJACENT
         fields.put(signal.field, false).put(signal.enableField, false)
         assertEquals(UNAVAILABLE, indicators(body)[signal])
         fields.put(signal.enableField, true).put("bsmDetectionActive", false)
+        assertEquals(MONITORING, indicators(body)[signal])
+        fields.remove("bsmDetectionActive")
         assertEquals(UNAVAILABLE, indicators(body)[signal])
         fields.put("bsmDetectionActive", true).remove("bsmCapturedAtMs")
         assertEquals(UNAVAILABLE, indicators(body)[signal])
@@ -63,7 +65,7 @@ class ToyotaBsmSampleTest {
         for (selected in BlindspotSignal.entries) {
             val test = BlindspotIndicators.test(setOf(selected))
             BlindspotSignal.entries.forEach {
-                assertEquals(if (it == selected) DETECTED else CLEAR, test[it])
+                assertEquals(if (it == selected) DETECTED else MONITORING, test[it])
                 assertEquals(UNAVAILABLE, indicators(null)[it])
             }
         }

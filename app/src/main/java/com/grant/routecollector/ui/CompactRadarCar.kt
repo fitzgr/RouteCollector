@@ -1,5 +1,6 @@
-﻿package com.grant.routecollector.ui
+package com.grant.routecollector.ui
 
+import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,34 +15,48 @@ import androidx.compose.ui.unit.dp
 import com.grant.routecollector.integration.BlindspotIndicators
 import com.grant.routecollector.integration.BlindspotReading
 import com.grant.routecollector.integration.BlindspotSignal
+import kotlinx.coroutines.delay
+
+private val radarSignals = listOf(
+    BlindspotSignal.LEFT_ADJACENT, BlindspotSignal.LEFT_BLINDSPOT, BlindspotSignal.LEFT_APPROACHING,
+    BlindspotSignal.RIGHT_ADJACENT, BlindspotSignal.RIGHT_BLINDSPOT, BlindspotSignal.RIGHT_APPROACHING,
+)
 
 @Composable
 internal fun BoxScope.CompactRadarCar(indicators: BlindspotIndicators) {
-    var expanded by remember { mutableStateOf(true) }
+    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    var dismissedUntil by remember { mutableLongStateOf(0L) }
+    val startedAt = remember { SystemClock.elapsedRealtime() }
+    LaunchedEffect(Unit) {
+        while (true) {
+            now = SystemClock.elapsedRealtime()
+            delay(100L)
+        }
+    }
+    val anyRed = radarSignals.any { indicators[it] == BlindspotReading.DETECTED }
+    val periodicFlash = (now - startedAt) % 60_000L < 1_000L
+    val visible = now >= dismissedUntil && (anyRed || periodicFlash)
+    if (!visible) return
+
     Surface(
-        modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp),
-        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.align(Alignment.Center).clickable {
+            dismissedUntil = SystemClock.elapsedRealtime() + 10_000L
+        },
+        shape = RoundedCornerShape(14.dp),
         tonalElevation = 5.dp,
-        shadowElevation = 3.dp,
+        shadowElevation = 5.dp,
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
     ) {
-        Column(Modifier.padding(7.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                if (expanded) "Radar  −" else "Radar  +",
-                modifier = Modifier.clickable { expanded = !expanded }.padding(horizontal = 6.dp, vertical = 3.dp),
-                style = MaterialTheme.typography.labelSmall,
-            )
-            if (expanded) {
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                    RadarZones(indicators, true)
-                    Box(
-                        Modifier.width(37.dp).height(92.dp)
-                            .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(12.dp))
-                            .border(2.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)),
-                        contentAlignment = Alignment.Center,
-                    ) { Text("▲", color = MaterialTheme.colorScheme.onSecondaryContainer) }
-                    RadarZones(indicators, false)
-                }
+        Column(Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                RadarZones(indicators, true)
+                Box(
+                    Modifier.width(48.dp).height(110.dp)
+                        .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(14.dp))
+                        .border(2.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp)),
+                    contentAlignment = Alignment.Center,
+                ) { Text("▲", color = MaterialTheme.colorScheme.onSecondaryContainer) }
+                RadarZones(indicators, false)
             }
         }
     }
@@ -49,12 +64,8 @@ internal fun BoxScope.CompactRadarCar(indicators: BlindspotIndicators) {
 
 @Composable
 private fun RadarZones(indicators: BlindspotIndicators, left: Boolean) {
-    val signals = if (left) listOf(
-        BlindspotSignal.LEFT_ADJACENT, BlindspotSignal.LEFT_BLINDSPOT, BlindspotSignal.LEFT_APPROACHING,
-    ) else listOf(
-        BlindspotSignal.RIGHT_ADJACENT, BlindspotSignal.RIGHT_BLINDSPOT, BlindspotSignal.RIGHT_APPROACHING,
-    )
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    val signals = if (left) radarSignals.take(3) else radarSignals.takeLast(3)
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         signals.forEach { signal ->
             val reading = indicators[signal]
             val color = when (reading) {
@@ -63,11 +74,13 @@ private fun RadarZones(indicators: BlindspotIndicators, left: Boolean) {
                 BlindspotReading.UNAVAILABLE -> MaterialTheme.colorScheme.surfaceVariant
             }
             Box(
-                Modifier.width(17.dp).height(25.dp)
+                Modifier.width(22.dp).height(30.dp)
                     .background(color, RoundedCornerShape(4.dp))
                     .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(4.dp)),
                 contentAlignment = Alignment.Center,
-            ) { if (reading == BlindspotReading.UNAVAILABLE) Text("?", style = MaterialTheme.typography.labelSmall) }
+            ) {
+                if (reading == BlindspotReading.UNAVAILABLE) Text("?", style = MaterialTheme.typography.labelSmall)
+            }
         }
     }
 }

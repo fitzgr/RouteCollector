@@ -28,6 +28,7 @@ import com.grant.routecollector.integration.DriveBuddyUpdater
 import com.grant.routecollector.integration.ReceiverBackoff
 import com.grant.routecollector.ui.CommaSettingsNavigation
 import com.grant.routecollector.ui.CommaSettingsPage
+import com.grant.routecollector.ui.CompactRadarCar
 import com.grant.routecollector.ui.BlindspotEdges
 import com.grant.routecollector.ui.RawRadarDiagnosticsPanel
 import com.grant.routecollector.ui.liveRadarDisplayFrame
@@ -1522,7 +1523,6 @@ private fun RouteCollectorScreen() {
 
     Scaffold { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
-            BlindspotEdges(radarFrame.indicators)
             Column(
                 Modifier.padding(horizontal = 23.dp, vertical = 4.dp).fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -1816,7 +1816,7 @@ private fun RouteCollectorScreen() {
                                 }
                             }) { Text("Set") }
                     }
-                    if (BuildConfig.DEBUG) RawRadarDiagnosticsPanel(radarFrame, radarJournal, telemetryStatus)
+
 
 
                 }
@@ -1862,7 +1862,8 @@ private fun RouteCollectorScreen() {
                         historySegmentStart = historySegmentPoint,
                         onHistoryMarkerSelected = if (activeDriveId == null && selectedHistoryDriveId != null) { marker -> historyMarkerEdit = marker } else null,
                         modifier = Modifier.fillMaxSize()
-                    )
+                    )
+                    CompactRadarCar(radarFrame.indicators)
                 }
             }
         }

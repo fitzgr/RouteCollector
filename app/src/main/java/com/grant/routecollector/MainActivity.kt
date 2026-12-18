@@ -31,6 +31,7 @@ import com.grant.routecollector.ui.CommaSettingsPage
 import com.grant.routecollector.ui.BlindspotEdges
 import com.grant.routecollector.ui.RawRadarDiagnosticsPanel
 import com.grant.routecollector.ui.liveRadarDisplayFrame
+import com.grant.routecollector.integration.RadarDiagnosticJournal
 import com.grant.routecollector.ui.TestBlindspotIndicators
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -497,6 +498,7 @@ private fun RouteCollectorScreen() {
         mutableStateOf<DriveBuddyShadowClient.TelemetrySnapshot?>(null)
     }
     var telemetryStatus by remember(shadowEndpoint, shadowToken) { mutableStateOf("Connecting…") }
+    var radarJournal by remember(shadowEndpoint, shadowToken) { mutableStateOf(RadarDiagnosticJournal()) }
     val commaConnected = telemetrySnapshot != null
     var commaDiscoveryVerified by remember { mutableStateOf(false) }
     var showTestIndicators by remember { mutableStateOf(false) }
@@ -522,7 +524,11 @@ private fun RouteCollectorScreen() {
                             client.readTelemetry()
                         }
                         reachable = true
-                        val fresh = snapshot?.takeIf { it.isFresh(System.currentTimeMillis()) }
+                        val receivedWall = System.currentTimeMillis()
+                        val receivedElapsed = SystemClock.elapsedRealtime()
+                        radarJournal = radarJournal.response(snapshot?.rawRadar, receivedWall, receivedElapsed,
+                            (receivedElapsed - started).coerceAtLeast(0L))
+                        val fresh = snapshot?.takeIf { it.isFresh(receivedWall) }
                         telemetrySnapshot = fresh
                         telemetryStatus = when {
                             snapshot == null -> "Unavailable — receiver has no telemetry"
@@ -535,6 +541,8 @@ private fun RouteCollectorScreen() {
                         telemetrySnapshot = null
                         val reason = e.message?.takeIf { it.matches(Regex("HTTP [0-9]{3}")) }
                         telemetryStatus = "Unavailable — ${reason ?: e.javaClass.simpleName}"
+                        radarJournal = radarJournal.failure(reason ?: e.javaClass.simpleName,
+                            System.currentTimeMillis(), SystemClock.elapsedRealtime())
                     }
                     val interval = backoff.nextDelay(reachable)
                     delay(if (reachable) (interval - (SystemClock.elapsedRealtime() - started)).coerceAtLeast(0L) else interval)
@@ -948,7 +956,433 @@ private fun RouteCollectorScreen() {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     drives.take(10).forEach { drive ->
-                        val markerCount = if (drive.id == e…7708 tokens truncated…             }) { Text("Auto Discover Comma") }
+                        val markerCount = if (drive.id == effectiveDriveId) markers.size else null
+                        val elapsed = ((drive.endedAt ?: System.currentTimeMillis()) - drive.startedAt).coerceAtLeast(0L)
+                        val minutes = elapsed / 60_000L
+                        TextButton(onClick = { selectedHistoryDriveId = drive.id; showHistory = false; showHistoryEditor = true; historySegmentPoint = null; historySegmentEnd = null }, modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.fillMaxWidth()) {
+                                val dateText = DateFormat.getDateInstance(DateFormat.SHORT).format(Date(drive.startedAt))
+                                val timeFormat = DateFormat.getTimeInstance(DateFormat.SHORT)
+                                val startText = timeFormat.format(Date(drive.startedAt))
+                                val endText = drive.endedAt?.let { timeFormat.format(Date(it)) } ?: "Recording"
+                                Text("$dateText  $startText – $endText")
+                                Text("${minutes} min" + (markerCount?.let { " • $it markers" } ?: ""), style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                    if (drives.isEmpty()) Text("No recorded drives yet")
+                }
+            },
+            confirmButton = { TextButton(onClick = { showHistory = false }) { Text("Close") } }
+        )
+    }
+
+    historyPointEdit?.let { point ->
+        AlertDialog(
+            onDismissRequest = { historyPointEdit = null },
+            title = { Text("Edit collected point") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Correct this GPS point or delete it from the recorded drive.")
+                    OutlinedTextField(value = historyPointLat, onValueChange = { historyPointLat = it }, label = { Text("Latitude") }, singleLine = true)
+                    OutlinedTextField(value = historyPointLon, onValueChange = { historyPointLon = it }, label = { Text("Longitude") }, singleLine = true)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val lat = historyPointLat.toDoubleOrNull()
+                    val lon = historyPointLon.toDoubleOrNull()
+                    if (lat != null && lon != null && lat in -90.0..90.0 && lon in -180.0..180.0) scope.launch {
+                        dao.updatePoint(point.copy(latitude = lat, longitude = lon))
+                        historyPointEdit = null
+                    }
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { scope.launch { dao.deletePoint(point.id); historyPointEdit = null } }) { Text("Delete point") }
+                    TextButton(onClick = { historyPointEdit = null }) { Text("Cancel") }
+                }
+            }
+        )
+    }
+
+    if (historySegmentPoint != null && historySegmentEnd != null) {
+        val startSelected = historySegmentPoint!!
+        val endSelected = historySegmentEnd!!
+        AlertDialog(
+            onDismissRequest = { historySegmentPoint = null; historySegmentEnd = null },
+            title = { Text("Edit road segment") },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Set the posted speed between the two selected points.")
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf(40,50,60,70,80,90,100,110).forEach { speed -> TextButton(onClick = { historySegmentSpeed = speed }) { Text(if (speed == historySegmentSpeed) "[$speed]" else "$speed") } }
+                }
+            } },
+            confirmButton = { TextButton(onClick = { scope.launch {
+                val driveId = selectedHistoryDriveId ?: startSelected.driveId
+                val ordered = listOf(startSelected, endSelected).sortedBy { it.timestamp }
+                val pair = UUID.randomUUID().toString()
+                dao.insertMarker(MarkerEntity(driveId = driveId, timestamp = ordered[0].timestamp, latitude = ordered[0].latitude, longitude = ordered[0].longitude, kind = "speed", note = "Speed limit $historySegmentSpeed; edited segment start; pair=$pair"))
+                dao.insertMarker(MarkerEntity(driveId = driveId, timestamp = ordered[1].timestamp, latitude = ordered[1].latitude, longitude = ordered[1].longitude, kind = "speed", note = "Speed limit $historySegmentSpeed; edited segment end; pair=$pair"))
+                historySegmentPoint = null; historySegmentEnd = null
+            } }) { Text("Set segment") } },
+            dismissButton = { TextButton(onClick = { historySegmentPoint = null; historySegmentEnd = null }) { Text("Cancel") } }
+        )
+    }
+    historyMarkerEdit?.let { marker ->
+        AlertDialog(
+            onDismissRequest = { historyMarkerEdit = null },
+            title = { Text("Collected marker") },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { Text(marker.kind.replace('_',' ')); Text(marker.note, style = MaterialTheme.typography.bodySmall) } },
+            confirmButton = { TextButton(onClick = { scope.launch {
+                val routePoint = points.minByOrNull { p -> FloatArray(1).also { android.location.Location.distanceBetween(marker.latitude, marker.longitude, p.latitude, p.longitude, it) }[0] }
+                if (routePoint != null) dao.updateMarker(marker.copy(latitude = routePoint.latitude, longitude = routePoint.longitude, timestamp = routePoint.timestamp))
+                historyMarkerEdit = null
+            } }) { Text("Nudge to route") } },
+            dismissButton = { Row {
+                TextButton(onClick = { scope.launch {
+                    val pair = pairId(marker.note)
+                    val targets = if (pair != null) dao.markersWithPairToken(marker.driveId, "pair=$pair") else listOf(marker)
+                    targets.forEach { dao.deleteMarker(it.id) }; historyMarkerEdit = null
+                } }) { Text("Delete") }
+                TextButton(onClick = { historyMarkerEdit = null }) { Text("Close") }
+            } }
+        )
+    }
+
+    deerDeleteTarget?.let { target ->
+        val targetPairId = pairId(target.note)
+        AlertDialog(
+            onDismissRequest = { deerDeleteTarget = null },
+            title = { Text(if (targetPairId != null) "Delete deer zone" else "Delete deer marker") },
+            text = {
+                Text(
+                    if (targetPairId != null)
+                        "Delete just this marker, or delete both markers that define this deer zone?"
+                    else
+                        "This is an unpaired deer marker. Delete it?"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        val deer = dao.getDeerZoneMarkers()
+                        if (targetPairId != null) {
+                            deer.filter { pairId(it.note) == targetPairId }.forEach { dao.deleteMarker(it.id) }
+                            speakPrompt("Deer zone deleted")
+                        } else {
+                            dao.deleteMarker(target.id)
+                            speakPrompt("Deer marker deleted")
+                        }
+                        TrackingState.activeRoadAlerts.value = TrackingState.activeRoadAlerts.value - "deer"
+                        deerDeleteTarget = null
+                    }
+                }) { Text(if (targetPairId != null) "Delete zone" else "Delete marker") }
+            },
+            dismissButton = {
+                Row {
+                    if (targetPairId != null) {
+                        TextButton(onClick = {
+                            scope.launch {
+                                val deer = dao.getDeerZoneMarkers()
+                                dao.deleteMarker(target.id)
+                                deer.filter { it.id != target.id && pairId(it.note) == targetPairId }.forEach { other ->
+                                    val cleaned = other.note.replace(Regex(";?\\s*pair=[A-Za-z0-9-]+"), "").trim().trimEnd(';')
+                                    dao.updateMarker(other.copy(note = cleaned))
+                                }
+                                TrackingState.activeRoadAlerts.value = TrackingState.activeRoadAlerts.value - "deer"
+                                deerDeleteTarget = null
+                                speakPrompt("Deer marker deleted")
+                            }
+                        }) { Text("Delete marker") }
+                    }
+                    TextButton(onClick = { deerDeleteTarget = null }) { Text("Cancel") }
+                }
+            }
+        )
+    }
+
+    if (showHistoryEditor && activeDriveId == null && selectedHistoryDriveId != null) {
+        Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background, tonalElevation = 6.dp) {
+            Column(Modifier.fillMaxSize()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("History editor", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    Button(onClick = { historyEditMode = "point"; historySegmentPoint = null; historySegmentEnd = null }) { Text(if (historyEditMode == "point") "✓ Points" else "Points") }
+                    Button(onClick = { historyEditMode = "segment"; historySegmentPoint = null; historySegmentEnd = null }) { Text(if (historyEditMode == "segment") "✓ Speed" else "Speed") }
+                    TextButton(onClick = {
+                        showHistoryEditor = false
+                        selectedHistoryDriveId = null
+                        historySegmentPoint = null
+                        historySegmentEnd = null
+                        historyPointEdit = null
+                        historyMarkerEdit = null
+                    }) { Text("Done") }
+                }
+                Text(
+                    if (historyEditMode == "point") "Pinch to zoom and pan. Tap a route point or marker to edit it."
+                    else if (historySegmentPoint == null) "Pinch to zoom and tap the first point of the speed segment."
+                    else "Tap the second point of the speed segment.",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
+                )
+                HorizontalDivider()
+                Box(Modifier.fillMaxWidth().weight(1f)) {
+                    RouteMap(
+                        points = points,
+                        markers = markers,
+                        currentLat = null,
+                        currentLon = null,
+                        travelBearing = null,
+                        activeZones = emptySet(),
+                        postedSpeed = null,
+                        collectedSpeedActive = false,
+                        activeRoadAlerts = emptySet(),
+                        actualSpeedKph = null,
+                        fitRoute = true,
+                        onHistoryPointSelected = { point ->
+                            if (historyEditMode == "segment") {
+                                if (historySegmentPoint == null) historySegmentPoint = point else historySegmentEnd = point
+                            } else {
+                                historyPointEdit = point
+                                historyPointLat = point.latitude.toString()
+                                historyPointLon = point.longitude.toString()
+                            }
+                        },
+                        historySegmentStart = historySegmentPoint,
+                        onHistoryMarkerSelected = { marker -> historyMarkerEdit = marker },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    // Do not open or replace a platform dialog when navigating the Comma settings.
+    // A full-screen activity destination survives map/telemetry recompositions.
+    if (showSettings) {
+        CommaSettingsNavigation(shadowEndpoint.trim(), shadowToken, telemetrySnapshot, telemetryStatus,
+            onCloseSettings = { showSettings = false },
+            stopRecordingForUpdate = { stopDriveForReceiverUpdate() }) { openCommaPage ->
+            Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                                Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Drive Buddy settings", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                                        TextButton(onClick = { showSettings = false }) { Text("Done") }
+                                    }
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        val sections = if (BuildConfig.DEBUG) listOf("Update", "General", "APIs", "Comma") else listOf("Update", "General", "APIs")
+                                        sections.forEach { section ->
+                                            if (settingsSection == section) {
+                                                Button(onClick = { settingsSection = section }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) { Text(section, maxLines = 1) }
+                                            } else {
+                                                OutlinedButton(onClick = { settingsSection = section }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) { Text(section, maxLines = 1) }
+                                            }
+                                        }
+                                    }
+                                    HorizontalDivider()
+                                    key(settingsSection) {
+                                        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            when (settingsSection) {
+                                                "Update" -> {
+                                                    Text("Software update", style = MaterialTheme.typography.titleMedium)
+                        Text("Installed: ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})", style = MaterialTheme.typography.bodySmall)
+                        latestBuildLabel?.let { Text("Latest: $it", style = MaterialTheme.typography.bodySmall) }
+                        latestBuildDuration?.let { Text("Last build duration: $it", style = MaterialTheme.typography.bodySmall) }
+                        if (latestChanges.isNotEmpty()) {
+                            Text("What’s new", style = MaterialTheme.typography.labelLarge)
+                            latestChanges.take(5).forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
+                        }
+                        Text("Update: $updateStatus", style = MaterialTheme.typography.bodySmall)
+                        actionsStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        Text("Update channel: latest-debug (separate from test prereleases)", style = MaterialTheme.typography.bodySmall)
+                        var updateCopyFeedback by remember { mutableStateOf(false) }
+                        OutlinedButton(onClick = {
+                            val checked = updateLastCheckedAt?.let {
+                                java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.CANADA).format(Date(it))
+                            } ?: "Never"
+                            val report = buildString {
+                                appendLine("Drive Buddy software update diagnostics")
+                                appendLine("Installed: ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})")
+                                appendLine("Update channel: latest-debug")
+                                appendLine("Manifest: https://github.com/fitzgr/RouteCollector/releases/download/latest-debug/update.json")
+                                appendLine("Latest: ${latestBuildLabel ?: "Unknown"}")
+                                appendLine("Latest build code: $latestBuildCode")
+                                appendLine("Build duration: ${latestBuildDuration ?: "Unknown"}")
+                                appendLine("Update available: $updateReady")
+                                appendLine("Update status: $updateStatus")
+                                appendLine("Last checked: $checked (check #$updateCheckCount)")
+                                actionsStatus?.let { appendLine(it) }
+                                appendLine("Release page: ${updateWebUrl ?: "https://github.com/fitzgr/RouteCollector/releases/tag/latest-debug"}")
+                                appendLine("Changes:")
+                                if (latestChanges.isEmpty()) appendLine("  None reported")
+                                else latestChanges.forEach { appendLine("  - $it") }
+                                appendLine("Comma bridge: $shadowStatus")
+                                appendLine("Blind-spot connection: $shadowBlindspotStatus")
+                                appendLine("Receiver console: $consoleStatus")
+                                appendLine("TomTom: $tomTomStatus")
+                                // Deliberately exclude API keys, tokens, and private receiver addresses.
+                            }
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            clipboard.setPrimaryClip(ClipData.newPlainText("Drive Buddy update diagnostics", report))
+                            updateCopyFeedback = true
+                        }) { Text("Copy update diagnostics") }
+                        if (updateCopyFeedback) Text("Diagnostics copied (credentials excluded)", style = MaterialTheme.typography.bodySmall)
+
+                        updateLastCheckedAt?.let { checked ->
+                            Text("Last checked: " + java.text.SimpleDateFormat("h:mm:ss a", Locale.getDefault()).format(Date(checked)) + " • check #$updateCheckCount", style = MaterialTheme.typography.bodySmall)
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = {
+                                if (!updateBusy) scope.launch { checkLatestUpdate() }
+                            }, enabled = !updateBusy) { Text(if (updateBusy) "Checking..." else "Check now") }
+                            Button(onClick = installUpdate, enabled = updateReady && !updateBusy) {
+                                Text("Update")
+                            }
+                            updateWebUrl?.let { url ->
+                                Button(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }) { Text("Open latest build") }
+                            }
+                        }
+                                                }
+                                                "General" -> {
+                                                    OutlinedButton(onClick = {
+                                                        showSettings = false
+                                                        showTestIndicators = true
+                                                    }) { Text("Test Indicators") }
+                                                    Text("General configuration", style = MaterialTheme.typography.titleMedium)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = {
+                                scope.launch {
+                                    restoreStatus = try {
+                                        "Saved " + RouteDataExporter.exportToDownloads(context, dao)
+                                    } catch (e: Exception) {
+                                        "Backup failed: ${e.message ?: "unknown error"}"
+                                    }
+                                }
+                            }) { Text("Backup JSON") }
+                            OutlinedButton(onClick = {
+                                restoreLauncher.launch(arrayOf("application/json", "text/plain"))
+                            }) { Text("Restore JSON") }
+                        }
+                        restoreStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Visual alerts")
+                            Switch(checked = visualAlerts, onCheckedChange = { visualAlerts = it; prefs.edit().putBoolean("visual_alerts_enabled", it).apply() })
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Camera warning: $cameraWarning m")
+                            Row {
+                                TextButton(onClick = { cameraWarning = (cameraWarning - 50).coerceAtLeast(100); prefs.edit().putInt("red_light_camera_warning_metres", cameraWarning).apply() }) { Text("−50") }
+                                TextButton(onClick = { cameraWarning = (cameraWarning + 50).coerceAtMost(500); prefs.edit().putInt("red_light_camera_warning_metres", cameraWarning).apply() }) { Text("+50") }
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Hard braking: %.2f g".format(Locale.CANADA, hardBrakeThresholdG))
+                            Row {
+                                TextButton(onClick = {
+                                    hardBrakeThresholdG = (hardBrakeThresholdG - 0.05f).coerceAtLeast(0.15f)
+                                    prefs.edit().putFloat("hard_brake_threshold_g", hardBrakeThresholdG).apply()
+                                }) { Text("−") }
+                                TextButton(onClick = {
+                                    hardBrakeThresholdG = (hardBrakeThresholdG + 0.05f).coerceAtMost(0.60f)
+                                    prefs.edit().putFloat("hard_brake_threshold_g", hardBrakeThresholdG).apply()
+                                }) { Text("+") }
+                            }
+                        }
+                        Text("0.30 g is the starting calibration. Compare Drive Buddy events with Ajusto and tune this over time.", style = MaterialTheme.typography.bodySmall)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Speed tolerance: $toleranceSpeed +$toleranceValue")
+                            Row {
+                                TextButton(onClick = {
+                                    toleranceSpeed = if (toleranceSpeed >= 110) 40 else toleranceSpeed + 10
+                                    toleranceValue = prefs.getInt("speed_tolerance_$toleranceSpeed", if (toleranceSpeed >= 100) 9 else 8)
+                                }) { Text("Speed") }
+                                TextButton(onClick = { toleranceValue = (toleranceValue - 1).coerceAtLeast(0); prefs.edit().putInt("speed_tolerance_$toleranceSpeed", toleranceValue).apply() }) { Text("−") }
+                                TextButton(onClick = { toleranceValue = (toleranceValue + 1).coerceAtMost(20); prefs.edit().putInt("speed_tolerance_$toleranceSpeed", toleranceValue).apply() }) { Text("+") }
+                            }
+                        }
+                                                    HorizontalDivider()
+                        Text("TomTom live traffic flow (read-only)", style = MaterialTheme.typography.labelLarge)
+                        Text("Traffic speed is not a posted speed limit. Queries run at most once per minute during a recorded drive; no cruise control changes.", style = MaterialTheme.typography.bodySmall)
+                        OutlinedTextField(
+                            value = tomTomKey,
+                            onValueChange = {
+                                tomTomKey = it
+                                tomTomEnabled = false
+                                TomTomTraffic.configure(context, it, false)
+                            },
+                            label = { Text("TomTom Traffic API key") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Enable live TomTom traffic")
+                            Switch(checked = tomTomEnabled, enabled = tomTomKey.isNotBlank(),
+                                onCheckedChange = {
+                                    tomTomEnabled = it
+                                    TomTomTraffic.configure(context, tomTomKey, it)
+                                })
+                        }
+                        Text("TomTom: $tomTomStatus", style = MaterialTheme.typography.bodySmall)
+                        tomTomFlow?.takeIf { tomTomEnabled }?.let { flow ->
+                            TextButton(onClick = { showSettings = false; showTomTomDiagnostics = true }) {
+                                Text("Traffic ${flow.currentKph} km/h · Free flow ${flow.freeFlowKph} km/h" +
+                                    flow.direction?.let { " · $it" }.orEmpty() +
+                                    if (flow.closed) " (road closure reported)" else "")
+                            }
+                        }
+                        TextButton(onClick = { showSettings = false; showTomTomDiagnostics = true }) { Text("Traffic diagnostics") }
+
+                                                }
+                                                "APIs" -> { com.grant.routecollector.ui.HereTrafficSettings() }
+                                                "Comma" -> {
+                        if (BuildConfig.DEBUG) {
+                            HorizontalDivider()
+                            Text("Comma bridge — SHADOW TEST ONLY", style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                "This sends collected speed limits and a +8 km/h advisory target to a test receiver. " +
+                                    "It cannot change the vehicle's cruise setting, brakes, steering, or openpilot. " +
+                                    "Keep it off unless testing on a trusted network.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            OutlinedTextField(
+                                value = shadowEndpoint,
+                                onValueChange = { value ->
+                                    shadowEndpoint = value
+                                    shadowEnabled = false
+                                    shadowBlindspotEnabled = false
+                                    shadowPrefs.edit().putString("endpoint", value).putBoolean("enabled", false)
+                                        .putBoolean("blindspot_enabled", false).apply()
+                                    TrackingState.shadowSettingsRevision.value += 1
+                                },
+                                label = { Text("Test receiver URL") },
+                                placeholder = { Text("http://192.168.1.10:8765/v1/advisory") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Auto discover Comma (trusted hotspot)", Modifier.weight(1f))
+                                Switch(checked = autoDiscover, onCheckedChange = {
+                                    autoDiscover = it
+                                    shadowPrefs.edit().putBoolean("auto_discover", it).apply()
+                                    if (!it) { discoveryStatus = "Automatic discovery off"; commaDiscoveryVerified = false }
+                                })
+                            }
+                            Text("Uses the local hotspot only. Turn off to keep a manual URL. Enable only on your private hotspot; the existing HTTP token is not encrypted.",
+                                style = MaterialTheme.typography.bodySmall)
+                            OutlinedButton(onClick = {
+                                autoDiscover = true
+                                shadowPrefs.edit().putBoolean("auto_discover", true).apply()
+                                discoveryStatus = "Searching for Comma..."
+                                commaDiscoveryVerified = false
+                                discoveryRevision += 1
+                            }) { Text("Auto Discover Comma") }
                             Text(discoveryStatus, style = MaterialTheme.typography.bodySmall)
                             TextButton(onClick = {
                                 try {
@@ -1088,6 +1522,7 @@ private fun RouteCollectorScreen() {
 
     Scaffold { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
+            BlindspotEdges(radarFrame.indicators)
             Column(
                 Modifier.padding(horizontal = 23.dp, vertical = 4.dp).fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -1381,7 +1816,7 @@ private fun RouteCollectorScreen() {
                                 }
                             }) { Text("Set") }
                     }
-                    if (BuildConfig.DEBUG) RawRadarDiagnosticsPanel(radarFrame)
+                    if (BuildConfig.DEBUG) RawRadarDiagnosticsPanel(radarFrame, radarJournal, telemetryStatus)
 
 
                 }
@@ -1430,7 +1865,6 @@ private fun RouteCollectorScreen() {
                     )
                 }
             }
-            BlindspotEdges(radarFrame.indicators)
         }
         }
     }

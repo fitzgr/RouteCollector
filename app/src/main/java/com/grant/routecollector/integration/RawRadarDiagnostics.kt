@@ -24,6 +24,24 @@ data class RawRadarDiagnostics internal constructor(
         return values[field]
     }
 
+    /** Observe the received timestamps without making stale booleans eligible for the bars. */
+    internal fun diagnosticReason(nowMs: Long): String {
+        val carAge = nowMs - carStateCapturedAtMs
+        val radarAge = radarCapturedAtMs?.let { nowMs - it }
+        return when {
+            carAge < -2500L -> "Car state timestamp ahead of phone"
+            carAge > 2500L -> "Car state expired"
+            radarAge == null -> "Radar timestamp missing/invalid"
+            radarAge < -ToyotaBsmSample.MAX_AGE_MS -> "Radar timestamp ahead of phone"
+            radarAge > ToyotaBsmSample.MAX_AGE_MS -> "Radar timestamp expired"
+            else -> "Radar timestamp current"
+        }
+    }
+
+    internal fun rawDiagnosticValues(): String = fields.joinToString(", ") { field ->
+        "$field=${values[field] ?: "missing"}"
+    }
+
     internal fun displayFrame(nowMs: Long): RadarDisplayFrame = RadarDisplayFrame(
         readings = BlindspotSignal.entries.associateWith { value(it.field, nowMs) },
         radarTimestamp = freshRadarTimestamp(nowMs),

@@ -73,6 +73,32 @@ class RawRadarDiagnosticsTest {
         assertEquals(true, sample.value("leftBlindspot", now))
     }
 
+    @Test fun diagnosticJournalPreservesMissingExpiredAndFailedResponseReasons() {
+        val body = payload()
+        val sample = requireNotNull(client.parseTelemetry(body.toString())?.rawRadar)
+        val start = RadarDiagnosticJournal().response(sample, now + 10, 500L, 15L)
+        assertEquals("Radar timestamp current", start.lastOutcome)
+        assertEquals("10 ms", start.radarAge(now + 10))
+        assertEquals("100 ms", start.responseAge(600L))
+        assertEquals("Radar timestamp expired", sample.diagnosticReason(now + 2001))
+        assertEquals("Radar timestamp ahead of phone", sample.diagnosticReason(now - 2001))
+        val failed = start.failure("IOException", now + 100, 600L)
+        assertEquals("Request failed: IOException", failed.lastOutcome)
+        assertEquals(2, failed.transitions.size)
+        assertTrue(failed.report(now + 3000, 800L, "Unavailable").contains("300 ms"))
+        val repeated = failed.failure("IOException", now + 200, 700L)
+        assertEquals(failed.transitions, repeated.transitions)
+
+        body.getJSONObject("signals").remove("bsmCapturedAtMs")
+        val missing = requireNotNull(client.parseTelemetry(body.toString())?.rawRadar)
+        val next = failed.response(missing, now, 750L, 10L)
+        assertEquals("Radar timestamp missing/invalid", next.lastOutcome)
+        assertEquals("missing", next.radarAge(now))
+        assertNull(missing.displayFrame(now)[BlindspotSignal.LEFT_ADJACENT])
+        assertEquals(true, missing.displayFrame(now)[BlindspotSignal.LEFT_BLINDSPOT])
+        assertEquals("Response has no trusted car state", next.response(null, now, 900L, 20L).lastOutcome)
+    }
+
     @Test fun rejectsUnavailableOrUntrustedSource() {
         assertNull(client.parseTelemetry(payload().put("available", false).toString()))
         assertNull(client.parseTelemetry(payload().put("source", "other").toString())?.rawRadar)

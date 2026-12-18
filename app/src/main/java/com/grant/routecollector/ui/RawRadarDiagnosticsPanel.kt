@@ -10,6 +10,11 @@ import androidx.compose.ui.unit.dp
 import com.grant.routecollector.integration.RawRadarDiagnostics
 import com.grant.routecollector.integration.RadarDisplayFrame
 import com.grant.routecollector.integration.BlindspotSignal
+import com.grant.routecollector.integration.RadarDiagnosticJournal
+import androidx.compose.ui.platform.LocalContext
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.os.SystemClock
 import kotlinx.coroutines.delay
 import java.text.DateFormat
 import java.util.Date
@@ -33,7 +38,15 @@ internal fun liveRadarDisplayFrame(sample: RawRadarDiagnostics?): RadarDisplayFr
 
 /** Temporary debug panel using the same immutable display frame as the bars. */
 @Composable
-internal fun RawRadarDiagnosticsPanel(frame: RadarDisplayFrame) {
+internal fun RawRadarDiagnosticsPanel(frame: RadarDisplayFrame, journal: RadarDiagnosticJournal, telemetryStatus: String) {
+    val context = LocalContext.current
+    var copied by remember { mutableStateOf(false) }
+    val now by produceState(System.currentTimeMillis()) {
+        while (true) {
+            delay(500)
+            value = System.currentTimeMillis()
+        }
+    }
     val formatter = remember { DateFormat.getTimeInstance(DateFormat.MEDIUM) }
     val time = frame.radarTimestamp?.let { formatter.format(Date(it)) } ?: "?"
     val active = frame.detectionActive?.toString() ?: "?"
@@ -65,6 +78,17 @@ internal fun RawRadarDiagnosticsPanel(frame: RadarDisplayFrame) {
                 }
             }
         }
-        Text("Detection active: $active · red=true · blue=false (not lane clear) · ?=unavailable", style = style)
+        Text("Detection active: $active · false ≠ safe lane", style = style)
+        Text("Age: ${journal.radarAge(now)} · Last response: ${journal.responseAge(SystemClock.elapsedRealtime())}", style = style)
+        Text(journal.lastOutcome, style = style)
+        TextButton(
+            onClick = {
+                val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("Drive Buddy radar diagnostics",
+                    journal.report(System.currentTimeMillis(), SystemClock.elapsedRealtime(), telemetryStatus)))
+                copied = true
+            },
+            contentPadding = PaddingValues(0.dp),
+        ) { Text(if (copied) "Copy radar diagnostics again" else "Copy radar diagnostics", style = style) }
     }
 }

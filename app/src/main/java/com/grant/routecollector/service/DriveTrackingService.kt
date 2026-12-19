@@ -598,7 +598,13 @@ class DriveTrackingService : Service(), TextToSpeech.OnInitListener, SensorEvent
     }
 
     private suspend fun announceNearbyRoadFacts(location: Location) {
-        val facts = dao.getSpokenRoadFacts(); val cameraWarningMetres = getSharedPreferences(PREFS, MODE_PRIVATE).getInt(PREF_CAMERA_WARNING_METRES, 200).toFloat(); val deerFacts = facts.filter { it.kind == "deer_zone_enter" }
+        val facts = dao.getSpokenRoadFacts()
+        val configuredCameraMetres = getSharedPreferences(PREFS, MODE_PRIVATE).getInt(PREF_CAMERA_WARNING_METRES, 200).toFloat()
+        // Double the configured warning distance at 53 km/h; scale further at higher speeds.
+        // When GPS speed is unavailable, retain the configured distance rather than guessing.
+        val speedKph = if (location.hasSpeed()) (location.speed * 3.6f).coerceAtLeast(0f) else 0f
+        val cameraWarningMetres = (configuredCameraMetres * maxOf(1f, 2f * speedKph / 53f)).coerceAtMost(1500f)
+        val deerFacts = facts.filter { it.kind == "deer_zone_enter" }
         val observedCameraIds = mutableSetOf<Long>()
         for (fact in facts) {
             if (fact.kind == "red_light_camera" || fact.kind == "camera") observedCameraIds += fact.id

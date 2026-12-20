@@ -18,7 +18,8 @@ object RoadSpeedResolver {
     data class SpeedResult(
         val speedKph: Int,
         val roadName: String?,
-        val distanceMetres: Float
+        val distanceMetres: Float, val roadRef: String = "",
+        val trafficRoadUnambiguous: Boolean = false
     )
 
     fun findPostedSpeed(latitude: Double, longitude: Double, radiusMetres: Int = 45): SpeedResult? {
@@ -38,7 +39,7 @@ object RoadSpeedResolver {
         return try {
             if (connection.responseCode !in 200..299) return null
             val elements = JSONObject(connection.inputStream.bufferedReader().use { it.readText() }).getJSONArray("elements")
-            var best: SpeedResult? = null
+            val candidates = mutableListOf<SpeedResult>()
 
             for (i in 0 until elements.length()) {
                 val way = elements.getJSONObject(i)
@@ -62,10 +63,16 @@ object RoadSpeedResolver {
                     )
                 }
                 if (nearest > radiusMetres) continue
-                val candidate = SpeedResult(speed, tags.optString("name").takeIf { it.isNotBlank() }, nearest)
-                if (best == null || candidate.distanceMetres < best!!.distanceMetres) best = candidate
+                val candidate = SpeedResult(speed, tags.optString("name").takeIf { it.isNotBlank() }, nearest, tags.optString("ref"))
+                candidates += candidate
             }
-            best
+            // Keep the posted-speed selection independent of traffic confidence.
+            val best = candidates.minByOrNull { it.distanceMetres } ?: return null
+            val ambiguous = candidates.any {
+                it.distanceMetres <= best.distanceMetres + 12f &&
+                    (it.roadRef != best.roadRef || it.roadName != best.roadName)
+            }
+            best.copy(trafficRoadUnambiguous = !ambiguous)
         } catch (_: Exception) {
             null
         } finally {

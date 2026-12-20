@@ -186,7 +186,26 @@ class CollectorOverlayService : Service(), TextToSpeech.OnInitListener {
         speedMarkerPanel = buildSpeedMarkerPanel(); settingsPanel = buildSettingsPanel()
         speedMarker.setOnClickListener { if (speedMarkerPanel?.visibility != View.VISIBLE) selectCurrentPostedSpeed(); speedMarkerPanel?.visibility = if (speedMarkerPanel?.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
         settings.setOnClickListener { settingsPanel?.visibility = if (settingsPanel?.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
-        panel.addView(titleRow); panel.addView(speedStatusRow); panel.addView(activeZonesPanel); panel.addView(visualAlertView); panel.addView(verificationActions); panel.addView(quickRow); panel.addView(speedMarkerPanel); panel.addView(communityRow); panel.addView(seniorRow); panel.addView(undo); panel.addView(settingsPanel)
+        panel.addView(titleRow); panel.addView(speedStatusRow)
+        val ticker = TextView(this).apply {
+            setSingleLine(true)
+            ellipsize = android.text.TextUtils.TruncateAt.MARQUEE
+            marqueeRepeatLimit = -1
+            isSelected = true
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.BLACK)
+            maxWidth = (260 * resources.displayMetrics.density).toInt()
+            visibility = View.GONE
+        }
+
+        scope.launch(Dispatchers.Main) {
+            com.grant.routecollector.integration.TrafficAlerts.ticker.collect {
+                ticker.text = it
+                ticker.visibility = if (it.isEmpty()) View.GONE else View.VISIBLE
+            }
+        }
+        panel.addView(activeZonesPanel); panel.addView(visualAlertView); panel.addView(verificationActions); panel.addView(quickRow); panel.addView(speedMarkerPanel); panel.addView(ticker); panel.addView(communityRow); panel.addView(seniorRow); panel.addView(undo); panel.addView(settingsPanel)
         val params = WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.END; x = 12; y = 100 }
         var startX = 0; var startY = 0; var touchX = 0f; var touchY = 0f
         panel.setOnTouchListener { _, event -> when (event.action) { MotionEvent.ACTION_DOWN -> { startX = params.x; startY = params.y; touchX = event.rawX; touchY = event.rawY; false }; MotionEvent.ACTION_MOVE -> { params.x = startX - (event.rawX - touchX).toInt(); params.y = startY + (event.rawY - touchY).toInt(); windowManager.updateViewLayout(panel, params); true }; else -> false } }

@@ -78,6 +78,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import com.grant.routecollector.integration.DriveBuddyShadowClient
+import androidx.compose.foundation.basicMarquee
+import com.grant.routecollector.integration.TrafficAlerts
 import com.grant.routecollector.integration.TomTomTraffic
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -1308,8 +1310,8 @@ private fun RouteCollectorScreen() {
                             }
                         }
                                                     HorizontalDivider()
-                        Text("TomTom live traffic flow (read-only)", style = MaterialTheme.typography.labelLarge)
-                        Text("Traffic speed is not a posted speed limit. Queries run at most once per minute during a recorded drive; no cruise control changes.", style = MaterialTheme.typography.bodySmall)
+                        Text("TomTom flow and incidents (read-only)", style = MaterialTheme.typography.labelLarge)
+                        Text("Traffic speed is not a posted speed limit. Flow runs every minute and incidents every 90 seconds during a recorded drive; no cruise control changes.", style = MaterialTheme.typography.bodySmall)
                         OutlinedTextField(
                             value = tomTomKey,
                             onValueChange = {
@@ -1341,7 +1343,10 @@ private fun RouteCollectorScreen() {
                         TextButton(onClick = { showSettings = false; showTomTomDiagnostics = true }) { Text("Traffic diagnostics") }
 
                                                 }
-                                                "APIs" -> { com.grant.routecollector.ui.HereTrafficSettings() }
+                                                "APIs" -> {
+                            com.grant.routecollector.ui.OntarioSettings()
+                            com.grant.routecollector.ui.HereTrafficSettings()
+                                                }
                                                 "Comma" -> {
                         if (BuildConfig.DEBUG) {
                             HorizontalDivider()
@@ -1816,6 +1821,9 @@ private fun RouteCollectorScreen() {
                                 }
                             }) { Text("Set") }
                     }
+                    val ticker by TrafficAlerts.ticker.collectAsStateWithLifecycle()
+                    if (ticker.isNotEmpty()) Text(ticker, maxLines = 1, style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.fillMaxWidth().basicMarquee(iterations = Int.MAX_VALUE))
 
 
 

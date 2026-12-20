@@ -1524,7 +1524,7 @@ private fun RouteCollectorScreen() {
     Scaffold { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
             Column(
-                Modifier.padding(horizontal = 23.dp, vertical = 4.dp).fillMaxSize(),
+                Modifier.padding(vertical = 4.dp).fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
             // The collector card sizes itself to its active controls. The map below

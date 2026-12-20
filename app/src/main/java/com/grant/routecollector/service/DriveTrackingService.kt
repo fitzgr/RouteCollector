@@ -186,7 +186,7 @@ class DriveTrackingService : Service(), TextToSpeech.OnInitListener, SensorEvent
             true
         }
     }
-    private val hereMonitor by lazy { com.grant.routecollector.integration.HereTrafficMonitor(this, scope) { speak(it) } }
+    private val hereMonitor by lazy { com.grant.routecollector.integration.HereTrafficMonitor(this, scope) }
     private var lastTomTomRequest: Long? = null
     private var tomTomRequest: Job? = null
 
@@ -255,8 +255,9 @@ class DriveTrackingService : Service(), TextToSpeech.OnInitListener, SensorEvent
                 TrackingState.latestSpeedKph.value = actualSpeedKph; updateTravelBearing(location, actualSpeedKph); clearSafetyZonesAfterTurn(); clearCollectedSpeedAfterTurn(location); bootstrapPostedSpeedFromOsm(location); checkOverSpeedThreshold(actualSpeedKph); if (checkNoMovementAutoEnd(location, actualSpeedKph)) return
                 publishLiveSpeed()
                 pollTomTom(location)
-                traffic.poll(location)
                 hereMonitor.poll(location, currentTravelBearing, resolvedRoadName)
+                traffic.poll(location, hereMonitor.currentReports(),
+                    com.grant.routecollector.integration.HereTraffic.config(this@DriveTrackingService).voice)
                 scope.launch { dao.insertPoint(TrackPointEntity(driveId = id, timestamp = location.time, latitude = location.latitude, longitude = location.longitude, accuracyMetres = location.accuracy, speedMps = if (location.hasSpeed()) location.speed else null)); announceNearbyRoadFacts(location) }
             }
         }

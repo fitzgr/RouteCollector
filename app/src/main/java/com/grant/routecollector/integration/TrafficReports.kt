@@ -13,14 +13,25 @@ internal data class Fix(val lat: Double, val lon: Double) {
 }
 
 internal data class Report(val road: String, val direction: Double?, val points: List<Fix>,
-    val kind: String, val priority: Int, val expires: Long, val id: String)
-internal data class Match(val report: Report, val metres: Double) {
-    val message get() = if (metres == 0.0) report.kind + " on the current road" else report.kind + " on " + report.road + ", " +
+    val kind: String, val priority: Int, val expires: Long, val id: String,
+    val detail: String = "", val maxDistanceMetres: Double = 10000.0) {
+    val provider get() = when {
+        id.startsWith("here:") -> "HERE"
+        id.startsWith("tt:") || id.startsWith("flow:") -> "TomTom"
+        id.startsWith("on:") || id.startsWith("surface:") -> "Ontario 511"
+        else -> "Traffic"
+    }
+}
+internal data class Match(val report: Report, val metres: Double,
+    val sources: Set<String> = setOf(report.provider), val ids: Set<String> = setOf(report.id)) {
+    val message get() = (if (metres == 0.0) report.kind + " on the current road" else report.kind + " on " + report.road + ", " +
         when {
             metres < 500 -> "within 500 metres"
             metres <= 1000 -> "within one kilometre"
             else -> "within " + ceil(metres / 1000).toInt() + " kilometres"
-        }
+        }) + if (report.detail.isBlank()) "" else ". " + report.detail
+    val tickerMessage get() = sources.joinToString(" + ") + ": " + message
+    fun canSpeak(hereVoice: Boolean) = hereVoice || sources.any { it != "HERE" }
 }
 
 internal object TrafficReports {
@@ -33,11 +44,20 @@ internal object TrafficReports {
         reports.mapNotNull { r ->
             if (r.expires <= now || r.road.isBlank() || road(r.road) !in roads ||
                 (r.direction != null && delta(heading, r.direction) > 40)) return@mapNotNull null
-            val distance = r.forwardDistance(here, heading) ?: return@mapNotNull null
+            val distance = r.forwardDistance(here, heading)?.takeIf { it <= r.maxDistanceMetres }
+                ?: return@mapNotNull null
             Match(r, distance)
         }.sortedWith(compareByDescending<Match> { it.report.priority }.thenBy { it.metres }).forEach { m ->
-            if (result.none { it.report.id == m.report.id ||
-                    (it.report.kind == m.report.kind && abs(it.metres - m.metres) < 350) }) result += m
+            val index = result.indexOfFirst { it.report.id == m.report.id ||
+                (it.report.kind == m.report.kind && abs(it.metres - m.metres) < 350) }
+            if (index < 0) result += m
+            else {
+                val existing = result[index]
+                val report = if (existing.report.detail.isBlank() && m.report.detail.isNotBlank())
+                    existing.report.copy(detail = m.report.detail) else existing.report
+                result[index] = existing.copy(report = report, sources = existing.sources + m.sources,
+                    ids = existing.ids + m.ids)
+            }
         }
         return result
     }
@@ -130,7 +150,10 @@ internal object TrafficReports {
         if (length < 30) return null
         val (kind, rank) = when (p.getInt("iconCategory")) {
             8 -> "Road closed" to 5
-            1, 7, 11, 14 -> "Traffic incident" to 4
+            1 -> "Collision reported" to 4
+            7 -> "Lane restriction reported" to 3
+            11 -> "Weather-related road hazard reported" to 3
+            14 -> "Disabled vehicle reported" to 4
             6 -> "Congestion" to 2
             9 -> "Road work" to 1
             else -> return null

@@ -36,10 +36,10 @@ internal object HereTraffic {
     }
     private val vault = TrafficKey(ALIAS, "drivebuddy_here_traffic")
     fun key(c: Context) = vault.key(c)
-    fun saveKey(c: Context, value: String) = vault.saveKey(c, value)
+    fun saveKey(c: Context, value: String) = vault.saveKey(c, value).also { if (it) revision.value++ }
 
     data class Hazard(val id: String, val road: String, val kind: String, val metres: Double)
-    data class Result(val count: Int, val source: String, val hazards: List<Hazard>)
+    data class Result(val count: Int, val source: String, val hazards: List<Hazard>, val reports: List<Report>)
     class HttpFailure(val code: Int): Exception("HERE HTTP " + code)
     class BudgetBlocked: Exception("Local request budget reached or not configured")
     fun error(e: Exception): String = when(e) {
@@ -73,52 +73,13 @@ internal object HereTraffic {
     internal fun normalizeRoad(s: String) = s.lowercase(java.util.Locale.ROOT).replace(Regex("[^a-z0-9]+"), " ").trim()
     internal fun parse(body: JSONObject, endpoint: String, lat: Double, lon: Double, heading: Float?, road: String?, radius: Double): Result {
         val source = body.optString("sourceUpdated")
-        val age = runCatching { java.time.Duration.between(Instant.parse(source), Instant.now()).seconds }.getOrNull()
         val results = body.getJSONArray("results")
-        val hazards = mutableListOf<Hazard>()
-        if (age == null || age !in -60..600 || heading == null || !heading.isFinite() || road.isNullOrBlank())
-            return Result(results.length(), source, hazards)
-        for (i in 0 until results.length()) {
-            val item = results.optJSONObject(i) ?: continue
-            val loc = item.optJSONObject("location") ?: continue
-            val name = loc.optString("description")
-            if (normalizeRoad(name).isBlank() || normalizeRoad(name) != normalizeRoad(road)) continue
-            val incident = item.optJSONObject("incidentDetails")
-            val flow = item.optJSONObject("currentFlow")
-            val kind = if (endpoint == "incidents") {
-                val type = incident?.optString("type")?.lowercase(java.util.Locale.ROOT).orEmpty()
-                if (incident?.optString("status")?.equals("inactive", true) == true) continue
-                when {
-                    incident?.optBoolean("roadClosed", false) == true || type == "roadclosure" -> "Reported road closure"
-                    type == "accident" -> "Reported accident"
-                    else -> continue
-                }
-            } else {
-                if (flow == null || flow.optDouble("confidence", 0.0) < 0.7) continue
-                val jam = flow.optDouble("jamFactor")
-                val speed = flow.optDouble("speed")
-                if (jam >= 9.0 && speed in 0.0..2.8) "Very slow traffic" else continue
-            }
-            val links = loc.optJSONObject("shape")?.optJSONArray("links") ?: continue
-            var nearest = Double.POSITIVE_INFINITY
-            for (j in 0 until links.length()) {
-                val pts = links.optJSONObject(j)?.optJSONArray("points") ?: continue
-                for (k in 0 until pts.length() - 1) {
-                    val p = pts.optJSONObject(k) ?: continue
-                    val q = pts.optJSONObject(k+1) ?: continue
-                    val a = TrafficPoint(p.optDouble("lat"), p.optDouble("lng"))
-                    val b = TrafficPoint(q.optDouble("lat"), q.optDouble("lng"))
-                    if (listOf(a,b).any { it.lat !in -90.0..90.0 || it.lon !in -180.0..180.0 }) continue
-                    val d = aheadDistance(lat, lon, heading.toDouble(), a, b, radius)
-                    if (d != null) nearest = min(nearest, d)
-                }
-            }
-            if (nearest.isFinite()) {
-                val id = incident?.optString("originalId")?.takeIf { it.isNotBlank() } ?: "$kind:$name"
-                hazards += Hazard(id, name, kind, nearest)
-            }
-        }
-        return Result(results.length(), source, hazards.sortedBy { it.metres })
+        val now = Instant.now().epochSecond
+        val reports = HereTrafficReports.parse(body, endpoint, now, radius)
+        val hazards = if (heading == null || !heading.isFinite() || road.isNullOrBlank()) emptyList()
+        else TrafficReports.matches(reports, setOf(TrafficReports.road(road)), Fix(lat, lon), heading.toDouble(), now)
+            .map { Hazard(it.report.id, it.report.road, it.report.kind, it.metres) }
+        return Result(results.length(), source, hazards, reports)
     }
     /** Straight-ahead approximation, NOT road-network matching. Reject opposite direction and off-axis geometry. */
     internal fun aheadDistance(lat: Double, lon: Double, heading: Double, a: TrafficPoint, b: TrafficPoint, radius: Double): Double? {
@@ -141,20 +102,30 @@ internal object HereTraffic {
     }
 }
 
-internal class HereTrafficMonitor(private val context: Context, private val scope: CoroutineScope, private val speak: (String)->Unit) {
+internal class HereTrafficMonitor(private val context: Context, private val scope: CoroutineScope) {
     private var job: Job? = null
     private val next = mutableMapOf<String,Long>()
     private val failures = mutableMapOf<String,Int>()
-    private val announced = mutableMapOf<String,Long>()
+    private val reportsByEndpoint = mutableMapOf<String,List<Report>>()
+    private var configuredRevision = -1
+    fun currentReports(): List<Report> {
+        val cfg = HereTraffic.config(context)
+        if (!cfg.enabled || configuredRevision != HereTraffic.revision.value) return emptyList()
+        val now = System.currentTimeMillis()/1000
+        return reportsByEndpoint.filterKeys { (it == "flow" && cfg.flow) || (it == "incidents" && cfg.incidents) }
+            .values.flatten().filter { it.expires > now }
+    }
     private val details = mutableMapOf<String,String>()
     private var activeHazard = false
     private var generation = 0
     fun reset() {
-        generation++; job?.cancel(); job = null; next.clear(); failures.clear(); announced.clear(); details.clear(); activeHazard = false
+        generation++; job?.cancel(); job = null; next.clear(); failures.clear(); reportsByEndpoint.clear(); details.clear(); activeHazard = false
+        configuredRevision = HereTraffic.revision.value
         HereTraffic.status.value = if (HereTraffic.config(context).enabled) "Waiting for drive" else "Off"
         HereTraffic.detail.value = "No live data"
     }
     fun poll(location: Location, heading: Float?, road: String?) {
+        if (configuredRevision != HereTraffic.revision.value) reset()
         val cfg = HereTraffic.config(context)
         if (!cfg.enabled) { if (job != null || next.isNotEmpty()) reset(); return }
         if (!location.hasSpeed() || location.speed < 2.8f || !location.hasAccuracy() || location.accuracy > 40f) return
@@ -171,6 +142,7 @@ internal class HereTrafficMonitor(private val context: Context, private val scop
                     val r = withContext(Dispatchers.IO) { HereTraffic.fetch(context, endpoint, position, heading, road, cfg.radius) }
                     if (epoch != generation || !HereTraffic.config(context).enabled) return@launch
                     failures[endpoint] = 0
+                    reportsByEndpoint[endpoint] = r.reports
                     val hazard = r.hazards.firstOrNull()
                     if (hazard != null) activeHazard = true
                     else if (endpoint == "flow") activeHazard = false
@@ -178,11 +150,6 @@ internal class HereTrafficMonitor(private val context: Context, private val scop
                         (hazard?.let { "; possible ${it.kind.lowercase()} ahead (~${(it.metres/1000).let { d -> "%.1f".format(java.util.Locale.CANADA,d) }} km)" } ?: "")
                     HereTraffic.detail.value = details.values.joinToString("\n")
                     HereTraffic.status.value = "Live response received"
-                    if (hazard != null && cfg.voice && HereTraffic.config(context).voice &&
-                        now - (announced[hazard.id] ?: -1_000_000L) >= 300_000L) {
-                        announced[hazard.id] = now
-                        speak("HERE advisory. Possible ${hazard.kind.lowercase()} ahead on your road. Be prepared to slow safely.")
-                    }
                     val u = ApiBudget.usage(context, HereTraffic.PROVIDER)
                     val ratio = u.total.toDouble() / cfg.monthly.coerceAtLeast(1)
                     val normal = if (endpoint == "flow") (if (activeHazard) 60L else if (position.speed < 20f) 180L else 120L) else (if (activeHazard) 120L else 300L)
@@ -191,7 +158,8 @@ internal class HereTrafficMonitor(private val context: Context, private val scop
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) {
                     if (epoch != generation) return@launch
-                    details.remove(endpoint)
+                    reportsByEndpoint.remove(endpoint)
+                    details[endpoint] = "$endpoint: " + HereTraffic.error(e)
                     HereTraffic.detail.value = details.values.joinToString("\n").ifBlank { "No current data" }
                     HereTraffic.status.value = HereTraffic.error(e)
                     val n = ((failures[endpoint] ?: 0) + 1).coerceAtMost(6)

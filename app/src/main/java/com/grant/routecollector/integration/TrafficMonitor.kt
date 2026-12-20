@@ -129,7 +129,7 @@ internal class TrafficMonitor(private val context: Context, private val scope: C
         roads = listOfNotNull(name, ref).map(TrafficReports::road).filter(String::isNotBlank).toSet()
     }
 
-    fun poll(l: Location) {
+    fun poll(l: Location, hereReports: List<Report> = emptyList(), hereVoice: Boolean = true) {
         val time = SystemClock.elapsedRealtime()
         val tom = if (TomTomTraffic.enabled(context)) TomTomTraffic.key(context) else ""
         if (revision != TrafficAlerts.revision || tomKey != tom) {
@@ -166,11 +166,11 @@ internal class TrafficMonitor(private val context: Context, private val scope: C
             return
         }
         val now = System.currentTimeMillis()/1000
-        val matches = (TrafficReports.matches(reports, roads, here, bearing, now) +
+        val matches = (TrafficReports.matches(reports + hereReports, roads, here, bearing, now) +
             listOfNotNull(flowSample?.let { (segment, sampledAt) ->
                 flowWarning(segment, here, l.bearing, roads.firstOrNull().orEmpty(), now, sampledAt)
             })).sortedWith(compareByDescending<Match> { it.report.priority }.thenBy { it.metres })
-        TrafficAlerts.ticker.value = matches.take(4).joinToString("   |   ") { it.message }
+        TrafficAlerts.ticker.value = matches.take(4).joinToString("   |   ") { it.tickerMessage }
         expiry?.cancel()
         if (matches.isEmpty()) return
         expiry = scope.launch(Dispatchers.Main) {
@@ -179,9 +179,9 @@ internal class TrafficMonitor(private val context: Context, private val scope: C
         }
         spoken.entries.removeAll { it.value <= time }
         if (time < quietUntil) return
-        val best = matches.firstOrNull { it.report.id !in spoken } ?: return
+        val best = matches.firstOrNull { it.canSpeak(hereVoice) && it.ids.none { id -> id in spoken } } ?: return
         if (announce(best.message)) {
-            spoken[best.report.id] = time + 900000
+            best.ids.forEach { spoken[it] = time + 900000 }
             quietUntil = time + 15000
         }
     }

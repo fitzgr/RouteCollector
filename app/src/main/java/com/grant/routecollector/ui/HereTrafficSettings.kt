@@ -68,13 +68,14 @@ internal fun HereTrafficSettings() {
         Text("Traffic flow"); Switch(cfg.flow, { save(cfg.copy(flow = it)) })
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text("Accidents / closures"); Switch(cfg.incidents, { save(cfg.copy(incidents = it)) })
+        Text("Traffic incidents"); Switch(cfg.incidents, { save(cfg.copy(incidents = it)) })
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text("Spoken hazard advisories"); Switch(cfg.voice, { save(cfg.copy(voice = it)) })
+        Text("Spoken HERE advisories"); Switch(cfg.voice, { save(cfg.copy(voice = it)) })
     }
     Text("Search radius: ${cfg.radius} km")
     Slider(value = cfg.radius.toFloat(), onValueChange = { save(cfg.copy(radius = it.toInt())) }, valueRange = 2f..10f, steps = 7)
+    Text("Matched HERE hazards join the main traffic ticker alongside Ontario 511 and TomTom.", style = MaterialTheme.typography.bodySmall)
     Text("Status: $status")
     Text(detail, style = MaterialTheme.typography.bodySmall)
     val activeDrive by TrackingState.activeDriveId.collectAsStateWithLifecycle()

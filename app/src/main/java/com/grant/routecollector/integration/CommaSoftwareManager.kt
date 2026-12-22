@@ -194,7 +194,7 @@ internal class CommaSoftwareManager(context: Context) {
     }
     // Require manager offroad state and fresh device/Panda telemetry. Unknown never authorizes installation.
     private val dollar = '$'
-    private val offroad = """test "$dollar(cat /data/params/d/IsOffroad 2>/dev/null)" = 1 && /usr/local/venv/bin/python3 -c 'import sys,time; from openpilot.cereal import messaging; sm=messaging.SubMaster(["deviceState","pandaStates"]); [sm.update(500) for _ in range(8)]; p=sm["pandaStates"]; fresh=all(sm.alive[n] and sm.valid[n] and 0 <= time.monotonic()-sm.logMonoTime[n]/1e9 <= 2 for n in ("deviceState","pandaStates")); sys.exit(0 if fresh and not sm["deviceState"].started and len(p)>0 and all(str(x.pandaType)!="unknown" and not x.ignitionLine and not x.ignitionCan for x in p) else 1)'"""
+    private val offroad = """test "$dollar(cat /data/params/d/IsOffroad 2>/dev/null)" = 1 && /usr/local/venv/bin/python3 -c 'import sys,time,math; from openpilot.cereal import messaging; sm=messaging.SubMaster(["deviceState","pandaStates","carState","selfdriveState"]); [sm.update(500) for _ in range(8)]; p=sm["pandaStates"]; fresh=lambda n: sm.alive[n] and sm.valid[n] and 0 <= time.monotonic()-sm.logMonoTime[n]/1e9 <= 2; native=fresh("deviceState") and fresh("pandaStates") and not sm["deviceState"].started and len(p)>0 and all(str(x.pandaType)!="unknown" for x in p); ignition_off=all(not x.ignitionLine and not x.ignitionCan for x in p); stopped=fresh("carState") and fresh("selfdriveState") and sm["carState"].standstill and math.isfinite(sm["carState"].vEgo) and abs(sm["carState"].vEgo)<0.1 and not sm["selfdriveState"].enabled and not sm["selfdriveState"].active; conflict=(fresh("carState") and (not sm["carState"].standstill or not math.isfinite(sm["carState"].vEgo) or abs(sm["carState"].vEgo)>=0.1)) or (fresh("selfdriveState") and (sm["selfdriveState"].enabled or sm["selfdriveState"].active)); sys.exit(0 if native and not conflict and (ignition_off or stopped) else 1)' && test "$dollar(cat /data/params/d/IsOffroad 2>/dev/null)" = 1"""
     private val cd = "cd /data/openpilot || exit 1; "
     data class Installed(val sha: String, val branch: String, val offroad: Boolean)
     fun inspect(host: String, pin: String): Installed {
@@ -216,6 +216,22 @@ internal class CommaSoftwareManager(context: Context) {
             return CommaUpdatePolicy.candidate(JSONObject(connection.inputStream.bufferedReader().use { it.readText() }))
         } finally { connection.disconnect() }
     }
+    // Download only: no checkout, merge, reboot, or activation. Installation revalidates independently.
+    fun prepare(host: String, pin: String, expectedInstalled: String, target: String): String {
+        require(CommaUpdatePolicy.shaPattern.matches(expectedInstalled) && CommaUpdatePolicy.shaPattern.matches(target))
+        check(validatedCandidate() == target) { "Validation changed; check updates again" }
+        val repo = CommaUpdatePolicy.repo
+        val branch = CommaUpdatePolicy.branch
+        val command = cd + """
+            set -e
+            test "$dollar(git rev-parse HEAD)" = "$expectedInstalled" || { echo "Installed version changed"; exit 1; }
+            GIT_TERMINAL_PROMPT=0 git -c gc.auto=0 fetch --no-tags --no-recurse-submodules $repo refs/heads/$branch
+            test "$dollar(git rev-parse FETCH_HEAD)" = "$target" || { echo "Branch changed; check again"; exit 1; }
+            test "$dollar(git rev-parse HEAD)" = "$expectedInstalled" || { echo "Installed version changed"; exit 1; }
+            echo "Downloaded validated candidate; running version unchanged"
+        """.trimIndent()
+        return ssh(host, pin, command, 180_000)
+    }
     fun install(host: String, pin: String, expectedInstalled: String, target: String): String {
         require(CommaUpdatePolicy.shaPattern.matches(expectedInstalled) && CommaUpdatePolicy.shaPattern.matches(target))
         check(validatedCandidate() == target) { "Validation changed; check updates again" }
@@ -223,7 +239,7 @@ internal class CommaSoftwareManager(context: Context) {
         val branch = CommaUpdatePolicy.branch
         val command = cd + """
             set -e
-            $offroad || { echo "Vehicle must be parked, ignition off, and Panda status fresh"; exit 1; }
+            $offroad || { echo "Vehicle must be stationary and native offroad confirmed; if ignition is on, fresh stationary and disengaged telemetry is required"; exit 1; }
             test "$dollar(git rev-parse HEAD)" = "$expectedInstalled" || { echo "Installed version changed"; exit 1; }
             test -z "$dollar(git status --porcelain)" || { echo "Working tree is not clean"; exit 1; }
             GIT_TERMINAL_PROMPT=0 git fetch --no-tags $repo refs/heads/$branch
@@ -236,7 +252,7 @@ internal class CommaSoftwareManager(context: Context) {
                 git diff --quiet HEAD "$target" -- . ':!openpilot/drivebuddy_shadow/**' ':!.github/workflows/drivebuddy-shadow-validation.yml' ||
                     { echo "Update touches files outside the read-only bridge; manual review required"; exit 1; }
             fi
-            $offroad || { echo "Vehicle no longer offroad"; exit 1; }
+            $offroad || { echo "Native offroad or stationary safety check failed"; exit 1; }
             test -z "$dollar(git status --porcelain)"
             git -c core.hooksPath=/dev/null merge --ff-only "$target"
             test "$dollar(git rev-parse HEAD)" = "$target"

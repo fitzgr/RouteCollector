@@ -28,7 +28,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-private val driverStreams = listOf("driverMonitoringState", "driverStateV2")
+private val driverStreams = listOf("driverMonitoringState", "driverStateV2", "deviceState")
 private val driverTime = DateTimeFormatter.ofPattern("HH:mm:ss.SSS").withZone(ZoneId.of("America/Toronto"))
 
 internal data class DriverConsoleSample(val stream: String, val sample: TelemetrySnapshot)
@@ -71,18 +71,17 @@ internal fun DriverMonitoringConsole(endpoint: String, token: String, driving: B
     val statuses = remember(endpoint, token) { mutableStateMapOf<String, String>() }
     var history by remember(endpoint, token) { mutableStateOf(emptyList<DriverConsoleSample>()) }
     var open by remember { mutableStateOf(false) }
-    val canReview = speedKph?.let { it.isFinite() && it <= 1f } ?: !driving
     val moving = driving && speedKph?.let { it.isFinite() && it > 1f } == true
     val policySample = latest["driverMonitoringState"]
     LaunchedEffect(policySample, moving, enabled, awarenessThreshold, eyeDelay) {
         evaluator.evaluate(policySample, moving && enabled, awarenessThreshold, eyeDelay, System.currentTimeMillis())
             ?.let(warningCallback)
     }
-    LaunchedEffect(canReview) { if (!canReview) open = false }
     driverStreams.forEach { stream ->
         key(stream) {
-            LaunchedEffect(endpoint, token, lifecycle, configured) {
-                if (!configured) return@LaunchedEffect
+            val subscribe = configured && (stream != "deviceState" || open)
+            LaunchedEffect(endpoint, token, lifecycle, subscribe) {
+                if (!subscribe) return@LaunchedEffect
                 lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                     val client = DriveBuddyShadowClient(endpoint, token)
                     val backoff = ReceiverBackoff(1000L)
@@ -120,13 +119,13 @@ internal fun DriverMonitoringConsole(endpoint: String, token: String, driving: B
         }
     }
     val policy = latest["driverMonitoringState"]?.fields
-    Surface(Modifier.fillMaxWidth().clickable(enabled = canReview, onClick = { open = true }),
+    Surface(Modifier.fillMaxWidth().clickable(onClick = { open = true }),
         color = MaterialTheme.colorScheme.surfaceVariant) {
         Column(Modifier.padding(horizontal = 8.dp, vertical = 3.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Driver monitoring", style = MaterialTheme.typography.labelMedium)
-                Text(if (canReview) "Tap for sensitivity & log" else "Review when stopped",
+                Text("Tap for live monitor",
                     style = MaterialTheme.typography.labelSmall)
             }
             Text(if (!configured) "Configure Comma connection" else "Policy: " +
@@ -137,12 +136,13 @@ internal fun DriverMonitoringConsole(endpoint: String, token: String, driving: B
                 overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
         }
     }
-    if (open && canReview) {
+    if (open) {
         AlertDialog(onDismissRequest = { open = false }, title = { Text("Driver monitoring - live") },
             text = {
                 Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Extra attention warnings", style = MaterialTheme.typography.titleSmall)
+                    Text("Keep attention on the road; adjust settings when safely parked.", style = MaterialTheme.typography.bodySmall)
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Audible advisory")

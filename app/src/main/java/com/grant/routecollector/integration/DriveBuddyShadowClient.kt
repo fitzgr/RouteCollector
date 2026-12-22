@@ -41,7 +41,7 @@ class DriveBuddyShadowClient(private val endpointUrl: String, private val token:
         parseControlsTelemetry(readTelemetryBody("/v1/telemetry/controlsState"))
 
     internal fun readAuxTelemetry(stream: String): TelemetrySnapshot? {
-        require(stream in setOf("radarState", "driverMonitoringState", "driverStateV2", "selfdriveState", "longitudinalPlan"))
+        require(stream in setOf("radarState", "driverMonitoringState", "driverStateV2", "selfdriveState", "longitudinalPlan", "deviceState"))
         val body = readTelemetryBody("/v1/telemetry/$stream")
         val payload = JSONObject(body)
         require(payload.optString("schema") == "drivebuddy.aux_telemetry.v1")

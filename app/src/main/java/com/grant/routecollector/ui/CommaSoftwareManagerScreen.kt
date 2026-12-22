@@ -99,12 +99,19 @@ internal fun CommaSoftwareManagerScreen(endpoint: String, onClose: () -> Unit, s
                     installed = null; candidate = null; confirmed = false
                     installed = withContext(Dispatchers.IO) { manager.inspect(requireNotNull(host), pin.trim()) }
                     candidate = withContext(Dispatchers.IO) { manager.validatedCandidate() }
-                    console = if (installed?.sha == candidate) "Already on validated version." else "Validated candidate found. Install only with ignition off."
+                    console = if (installed?.sha == candidate) "Already on validated version." else "Validated candidate found. Download separately; install only when stationary, disengaged and native offroad is confirmed."
                 }
             }) { Text("Check for updates") }
+            OutlinedButton(enabled = canConnect && candidate != null && installed != null && candidate != installed?.sha, onClick = {
+                run("Downloading validated receiver update (no activation)") {
+                    console = withContext(Dispatchers.IO) {
+                        manager.prepare(requireNotNull(host), pin.trim(), requireNotNull(installed).sha, requireNotNull(candidate))
+                    }
+                }
+            }) { Text("Download update only") }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = confirmed, enabled = !busy, onCheckedChange = { confirmed = it })
-                Text("Parked, ignition OFF, Comma still powered. Install stops Drive Buddy recording automatically.")
+                Text("Vehicle stationary, openpilot disengaged, Comma powered. Native offroad checks must pass. Install stops Drive Buddy recording automatically.")
             }
             Button(enabled = canConnect && confirmed && installed?.offroad == true && candidate != null && candidate != installed?.sha, onClick = {
                 run("Stopping Drive Buddy recording and installing validated receiver update") {
@@ -128,7 +135,7 @@ internal fun CommaSoftwareManagerScreen(endpoint: String, onClose: () -> Unit, s
                     console = "Restart command returned. Check for updates again after Comma reconnects."
                 }
             }) { Text("Restart Comma 4") }
-            Text("Only validated fast-forward changes within the read-only receiver and the explicitly reviewed CI test-list change are eligible. No forced updates, arbitrary commands or automatic restart.", style = MaterialTheme.typography.bodySmall)
+            Text("Downloads do not activate code. Installation and restart require a fresh native safety check; ignition-on operation is permitted only if the Comma confirms it is safe. Only validated fast-forward changes within the read-only receiver and the explicitly reviewed CI test-list change are eligible. No forced updates, arbitrary commands or automatic restart.", style = MaterialTheme.typography.bodySmall)
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             Text("Installation console", style = MaterialTheme.typography.titleMedium)
             Text(console, style = MaterialTheme.typography.bodySmall)

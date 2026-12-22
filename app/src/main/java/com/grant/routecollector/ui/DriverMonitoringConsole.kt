@@ -1,6 +1,9 @@
 package com.grant.routecollector.ui
 
 import android.os.SystemClock
+import android.content.Context
+import androidx.compose.ui.platform.LocalContext
+import kotlin.math.roundToInt
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -50,7 +53,17 @@ internal fun driverPolicySummary(fields: Map<String, String>): String {
 }
 
 @Composable
-internal fun DriverMonitoringConsole(endpoint: String, token: String, driving: Boolean, speedKph: Float?) {
+internal fun DriverMonitoringConsole(endpoint: String, token: String, driving: Boolean, speedKph: Float?,
+                                      onAttentionWarning: (String) -> Unit) {
+    val context = LocalContext.current
+    val preferences = remember(context) { context.getSharedPreferences("drivebuddy_attention", Context.MODE_PRIVATE) }
+    var awarenessThreshold by remember(preferences) { mutableIntStateOf(preferences.getInt("awareness_threshold", DriverAttentionDefaults.AWARENESS)
+        .coerceIn(DriverAttentionDefaults.MIN_AWARENESS, DriverAttentionDefaults.MAX_AWARENESS)) }
+    var eyeDelay by remember(preferences) { mutableIntStateOf(preferences.getInt("eye_delay_seconds", DriverAttentionDefaults.EYE_DELAY_SECONDS)
+        .coerceIn(DriverAttentionDefaults.MIN_EYE_DELAY, DriverAttentionDefaults.MAX_EYE_DELAY)) }
+    var enabled by remember(preferences) { mutableStateOf(preferences.getBoolean("enabled", true)) }
+    val evaluator = remember(endpoint, token) { DriverAttentionWarnings() }
+    val warningCallback by rememberUpdatedState(onAttentionWarning)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val configured = (endpoint.startsWith("http://") || endpoint.startsWith("https://")) &&
         endpoint.endsWith("/v1/advisory") && token.length >= 16
@@ -58,7 +71,13 @@ internal fun DriverMonitoringConsole(endpoint: String, token: String, driving: B
     val statuses = remember(endpoint, token) { mutableStateMapOf<String, String>() }
     var history by remember(endpoint, token) { mutableStateOf(emptyList<DriverConsoleSample>()) }
     var open by remember { mutableStateOf(false) }
-    val canReview = !driving || (speedKph != null && speedKph.isFinite() && speedKph <= 1f)
+    val canReview = speedKph?.let { it.isFinite() && it <= 1f } ?: !driving
+    val moving = driving && speedKph?.let { it.isFinite() && it > 1f } == true
+    val policySample = latest["driverMonitoringState"]
+    LaunchedEffect(policySample, moving, enabled, awarenessThreshold, eyeDelay) {
+        evaluator.evaluate(policySample, moving && enabled, awarenessThreshold, eyeDelay, System.currentTimeMillis())
+            ?.let(warningCallback)
+    }
     LaunchedEffect(canReview) { if (!canReview) open = false }
     driverStreams.forEach { stream ->
         key(stream) {
@@ -107,7 +126,7 @@ internal fun DriverMonitoringConsole(endpoint: String, token: String, driving: B
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Driver monitoring", style = MaterialTheme.typography.labelMedium)
-                Text(if (canReview) "Tap for live log" else "Review when stopped",
+                Text(if (canReview) "Tap for sensitivity & log" else "Review when stopped",
                     style = MaterialTheme.typography.labelSmall)
             }
             Text(if (!configured) "Configure Comma connection" else "Policy: " +
@@ -123,7 +142,28 @@ internal fun DriverMonitoringConsole(endpoint: String, token: String, driving: B
             text = {
                 Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Read-only Comma signals; one sample per second per stream, latest 30 samples. Model scores are not a diagnosis or an assurance of alertness. Historical samples are timestamped, not current status.",
+                    Text("Extra attention warnings", style = MaterialTheme.typography.titleSmall)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Audible advisory")
+                        Switch(checked = enabled, onCheckedChange = {
+                            enabled = it
+                            preferences.edit().putBoolean("enabled", it).apply()
+                        })
+                    }
+                    Text("Awareness threshold: $awarenessThreshold% (higher = earlier)", style = MaterialTheme.typography.bodyMedium)
+                    Slider(value = awarenessThreshold.toFloat(), onValueChange = {
+                        awarenessThreshold = it.roundToInt()
+                        preferences.edit().putInt("awareness_threshold", awarenessThreshold).apply()
+                    }, enabled = enabled, valueRange = 30f..90f, steps = 11)
+                    Text("Eye-distraction delay: ${eyeDelay}s (shorter = earlier)", style = MaterialTheme.typography.bodyMedium)
+                    Slider(value = eyeDelay.toFloat(), onValueChange = {
+                        eyeDelay = it.roundToInt()
+                        preferences.edit().putInt("eye_delay_seconds", eyeDelay).apply()
+                    }, enabled = enabled, valueRange = 1f..4f, steps = 2)
+                    Text("Saved automatically. Supplemental warnings only while recording a moving drive on this live screen; native Comma monitoring is unchanged. The signals can miss fatigue; stop safely if sleepy.", style = MaterialTheme.typography.bodySmall)
+                    HorizontalDivider()
+                    Text("Read-only Comma signals; approximately one sample per second per stream, latest 30 samples. Model scores are not a diagnosis or an assurance of alertness. Historical samples are timestamped, not current status.",
                         style = MaterialTheme.typography.bodySmall)
                     driverStreams.forEach { stream ->
                         Text("$stream: ${statuses[stream] ?: "Unavailable"}", style = MaterialTheme.typography.labelMedium)

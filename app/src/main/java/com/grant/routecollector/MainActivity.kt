@@ -1840,7 +1840,7 @@ private fun RouteCollectorScreen() {
                     Text(if (historyEditMode == "point") "Tap a collected GPS point to correct or delete it." else if (historySegmentPoint == null) "Tap the first point of the speed segment." else "Tap the second point of the speed segment.", style = MaterialTheme.typography.bodySmall)
                 }
                 TrafficApiConsole(activeDriveId != null, actualSpeed)
-                com.grant.routecollector.ui.DriverMonitoringConsole(shadowEndpoint.trim(), shadowToken, activeDriveId != null, actualSpeed)
+                com.grant.routecollector.ui.DriverMonitoringConsole(shadowEndpoint.trim(), shadowToken, activeDriveId != null, actualSpeed, ::speakPrompt)
                 HorizontalDivider()
                 Box(
                     Modifier

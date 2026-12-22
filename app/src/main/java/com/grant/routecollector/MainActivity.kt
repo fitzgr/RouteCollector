@@ -89,6 +89,7 @@ import com.grant.routecollector.service.CollectorOverlayService
 import com.grant.routecollector.service.DriveTrackingService
 import com.grant.routecollector.service.RouteMarkerMapOverlayService
 import com.grant.routecollector.ui.RouteMap
+import com.grant.routecollector.ui.TrafficApiConsole
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
@@ -1838,6 +1839,7 @@ private fun RouteCollectorScreen() {
                     }
                     Text(if (historyEditMode == "point") "Tap a collected GPS point to correct or delete it." else if (historySegmentPoint == null) "Tap the first point of the speed segment." else "Tap the second point of the speed segment.", style = MaterialTheme.typography.bodySmall)
                 }
+                TrafficApiConsole(activeDriveId != null, actualSpeed)
                 HorizontalDivider()
                 Box(
                     Modifier

@@ -24,6 +24,8 @@ internal object TrafficAlerts {
 }
 
 private fun encode(value: String) = URLEncoder.encode(value, "UTF-8")
+private class TrafficHttpFailure(val code: Int) : Exception()
+
 private fun request(path: String, key: String): JSONArray {
     val connection = URL(path + "&key=" + encode(key)).openConnection() as HttpURLConnection
     try {
@@ -31,7 +33,8 @@ private fun request(path: String, key: String): JSONArray {
         connection.readTimeout = 12000
         connection.instanceFollowRedirects = false
         connection.useCaches = false
-        check(connection.responseCode == 200)
+        val code = connection.responseCode
+        if (code != 200) throw TrafficHttpFailure(code)
         val body = connection.inputStream.bufferedReader().use { it.readText() }
         return if (path.startsWith("https://511on.ca/")) JSONArray(body)
             else JSONObject(body).getJSONArray("incidents")
@@ -52,6 +55,13 @@ private suspend fun fetch(context: Context, here: Fix, tom: String) = coroutineS
     }
     if (tom.isNotBlank()) paths["TomTom incidents"] = ""
     paths.map { (source, endpoint) -> async(Dispatchers.IO) {
+        val api = when (source) {
+            "Events" -> TrafficApiEndpoint.ON_EVENTS
+            "Conditions" -> TrafficApiEndpoint.ON_CONDITIONS
+            "Alerts" -> TrafficApiEndpoint.ON_ALERTS
+            else -> TrafficApiEndpoint.TOM_INCIDENTS
+        }
+        val ticket = TrafficApiDiagnostics.begin(api)
         try {
             val rows = if (endpoint.isNotEmpty()) request("https://511on.ca/api/$endpoint?format=json&lang=en", key)
             else {
@@ -75,11 +85,19 @@ private suspend fun fetch(context: Context, here: Fix, tom: String) = coroutineS
                     }
                 }.getOrNull()
             }
+            ensureActive()
+            TrafficApiDiagnostics.finish(ticket, "OK ${rows.length()}",
+                "HTTP 200; ${rows.length()} records received; ${reports.size} usable reports" +
+                    if (source == "Alerts") "; ${notices.size} regional notices (location unverified)" else "")
             Batch(reports, "$source received" + if (notices.isEmpty()) "" else
                 " (regional, location unverified)\n" + notices.distinct().joinToString("\n"))
         } catch (e: CancellationException) {
+            TrafficApiDiagnostics.finish(ticket, "Cancelled", "Check cancelled")
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            ensureActive()
+            val reason = if (e is TrafficHttpFailure) "HTTP ${e.code}" else e.javaClass.simpleName
+            TrafficApiDiagnostics.finish(ticket, if (e is TrafficHttpFailure) reason else "Failed", reason)
             Batch(emptyList(), "$source unavailable")
         }
     } }.awaitAll()
@@ -121,6 +139,7 @@ internal class TrafficMonitor(private val context: Context, private val scope: C
     fun clearRoad() {
         roadFix = null
         roads = emptySet()
+        TrafficApiDiagnostics.lookAhead.value = "Waiting for reliable road and heading"
         TrafficAlerts.ticker.value = ""
     }
 
@@ -162,6 +181,7 @@ internal class TrafficMonitor(private val context: Context, private val scope: C
             TrafficReports.delta(anchor.bearing.toDouble(), bearing) <= 22
         if (!valid) {
             roadFix = null
+            TrafficApiDiagnostics.lookAhead.value = "Waiting for reliable road and heading"
             TrafficAlerts.ticker.value = ""
             return
         }
@@ -170,6 +190,8 @@ internal class TrafficMonitor(private val context: Context, private val scope: C
             listOfNotNull(flowSample?.let { (segment, sampledAt) ->
                 flowWarning(segment, here, l.bearing, roads.firstOrNull().orEmpty(), now, sampledAt)
             })).sortedWith(compareByDescending<Match> { it.report.priority }.thenBy { it.metres })
+        TrafficApiDiagnostics.lookAhead.value = "${matches.size} matched ahead" +
+            if (matches.isEmpty()) "" else " · " + matches.flatMap { it.sources }.distinct().joinToString(" + ")
         TrafficAlerts.ticker.value = matches.take(4).joinToString("   |   ") { it.tickerMessage }
         expiry?.cancel()
         if (matches.isEmpty()) return

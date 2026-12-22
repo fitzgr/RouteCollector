@@ -30,6 +30,8 @@ import com.grant.routecollector.BuildConfig
 import com.grant.routecollector.integration.DriveBuddyShadowClient
 import com.grant.routecollector.integration.LiveSpeedSelector
 import com.grant.routecollector.integration.TomTomTraffic
+import com.grant.routecollector.integration.TrafficApiDiagnostics
+import com.grant.routecollector.integration.TrafficApiEndpoint
 import com.grant.routecollector.integration.TrafficPoint
 import com.grant.routecollector.integration.matchTrafficSegment
 import com.grant.routecollector.data.*
@@ -211,6 +213,7 @@ class DriveTrackingService : Service(), TextToSpeech.OnInitListener, SensorEvent
                 road?.let { appendLine("Local road: $it") }
                 heading?.let { appendLine("Vehicle heading: %.1f°".format(Locale.CANADA, it)) }
             }
+            val ticket = TrafficApiDiagnostics.begin(TrafficApiEndpoint.TOM_FLOW)
             try {
                 TrackingState.tomTomStatus.value = "Checking traffic"
                 val segment = withContext(Dispatchers.IO) { TomTomTraffic.fetch(key, point.lat, point.lon) }
@@ -219,6 +222,9 @@ class DriveTrackingService : Service(), TextToSpeech.OnInitListener, SensorEvent
                 TrackingState.tomTomFlow.value = flow
                 traffic.updateFlow(segment)
                 TrackingState.tomTomStatus.value = "Live traffic received"
+                TrafficApiDiagnostics.finish(ticket, "OK ${flow.currentKph} km/h",
+                    "HTTP 200; current ${flow.currentKph} km/h, free flow ${flow.freeFlowKph} km/h; " +
+                        "closed: ${flow.closed}; direction: ${flow.direction ?: "unverified"}")
                 report.appendLine("Traffic: ${flow.currentKph} km/h, free flow: ${flow.freeFlowKph} km/h")
                 report.appendLine("Road class: ${flow.roadClass}, confidence: ${flow.confidence}, closed: ${flow.closed}")
                 segment.openLr?.let { report.appendLine("Segment OpenLR: $it") }
@@ -231,12 +237,14 @@ class DriveTrackingService : Service(), TextToSpeech.OnInitListener, SensorEvent
                 }
                 report.append("Direction match: ${flow.direction ?: "unavailable"}")
             } catch (e: CancellationException) {
+                TrafficApiDiagnostics.finish(ticket, "Cancelled", "Check cancelled")
                 throw e
             } catch (e: Exception) {
                 TrackingState.tomTomFlow.value = null
                 traffic.updateFlow(null)
                 val reason = e.message?.takeIf { it.matches(Regex("TomTom HTTP [0-9]{3}")) } ?: e.javaClass.simpleName
                 TrackingState.tomTomStatus.value = "Unavailable: $reason"
+                TrafficApiDiagnostics.finish(ticket, if (reason.startsWith("TomTom HTTP ")) reason.removePrefix("TomTom ") else "Failed", reason)
                 report.append("Traffic request failed: $reason")
                 Log.w("DriveBuddyTomTom", "Traffic request failed: ${e.javaClass.simpleName}")
             }
@@ -343,6 +351,7 @@ class DriveTrackingService : Service(), TextToSpeech.OnInitListener, SensorEvent
                 driveId?.let {
                     tomTomRequest?.cancel()
                     traffic.reset(); hereMonitor.reset()
+                    TrafficApiDiagnostics.startDrive()
                     lastTomTomRequest = null
                     if (TomTomTraffic.startDrive(this, it)) {
                         TrackingState.tomTomFlow.value = null
@@ -850,9 +859,9 @@ class DriveTrackingService : Service(), TextToSpeech.OnInitListener, SensorEvent
             audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY))
         }
     }
-    private fun stopTracking() { traffic.reset(); hereMonitor.reset(); tomTomRequest?.cancel(); TrackingState.liveSpeed.value = null; client.removeLocationUpdates(callback); val id = driveId; if (id != null) TrackingState.completedDriveId.value = id; if (id != null) scope.launch { dao.getDrive(id)?.let { dao.updateDrive(it.copy(endedAt = System.currentTimeMillis())) }; runCatching { RouteDataExporter.exportToDownloads(this@DriveTrackingService, dao, automatic = true) }.onFailure { Log.e("RouteCollectorBackup", "Automatic route backup failed", it) } }; driveId = null; currentSpeedLimit = null; overSpeedAlertActive = false; noMovementSinceElapsedRealtime = null; noMovementAnchor = null; previousMarkerDistances.clear(); markerBearingCache.clear(); TrackingState.activeDriveId.value = null; TrackingState.currentPostedSpeed.value = null; TrackingState.currentSpeedIsCollected.value = false; TrackingState.latestSpeedKph.value = null; TrackingState.gpsSpeedDiagnostic.value = null; TrackingState.latestBearingDegrees.value = null; TrackingState.activeZoneKinds.value = emptySet(); TrackingState.activeRoadAlerts.value = emptySet(); TrackingState.overSpeedActive.value = false; TrackingState.walkingAutoStopSeconds.value = null; TrackingState.hardBrakeActive.value = false; stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
+    private fun stopTracking() { TrafficApiDiagnostics.stopDrive(); traffic.reset(); hereMonitor.reset(); tomTomRequest?.cancel(); TrackingState.liveSpeed.value = null; client.removeLocationUpdates(callback); val id = driveId; if (id != null) TrackingState.completedDriveId.value = id; if (id != null) scope.launch { dao.getDrive(id)?.let { dao.updateDrive(it.copy(endedAt = System.currentTimeMillis())) }; runCatching { RouteDataExporter.exportToDownloads(this@DriveTrackingService, dao, automatic = true) }.onFailure { Log.e("RouteCollectorBackup", "Automatic route backup failed", it) } }; driveId = null; currentSpeedLimit = null; overSpeedAlertActive = false; noMovementSinceElapsedRealtime = null; noMovementAnchor = null; previousMarkerDistances.clear(); markerBearingCache.clear(); TrackingState.activeDriveId.value = null; TrackingState.currentPostedSpeed.value = null; TrackingState.currentSpeedIsCollected.value = false; TrackingState.latestSpeedKph.value = null; TrackingState.gpsSpeedDiagnostic.value = null; TrackingState.latestBearingDegrees.value = null; TrackingState.activeZoneKinds.value = emptySet(); TrackingState.activeRoadAlerts.value = emptySet(); TrackingState.overSpeedActive.value = false; TrackingState.walkingAutoStopSeconds.value = null; TrackingState.hardBrakeActive.value = false; stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
     private fun createChannel() { getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(CHANNEL_ID, "Drive tracking", NotificationManager.IMPORTANCE_LOW)) }
     private fun buildNotification() = NotificationCompat.Builder(this, CHANNEL_ID).setSmallIcon(android.R.drawable.ic_menu_mylocation).setContentTitle("Route Collector is recording").setContentText("GPS recording and route alerts are active").setOngoing(true).setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).build()
-    override fun onDestroy() { traffic.reset(); sensorManager.unregisterListener(this); client.removeLocationUpdates(callback); mainHandler.removeCallbacksAndMessages(null); tts?.stop(); tts?.shutdown(); scope.cancel(); super.onDestroy() }
+    override fun onDestroy() { TrafficApiDiagnostics.stopDrive(); traffic.reset(); sensorManager.unregisterListener(this); client.removeLocationUpdates(callback); mainHandler.removeCallbacksAndMessages(null); tts?.stop(); tts?.shutdown(); scope.cancel(); super.onDestroy() }
     override fun onBind(intent: Intent?): IBinder? = null
 }

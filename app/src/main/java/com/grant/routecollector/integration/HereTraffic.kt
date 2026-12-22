@@ -138,9 +138,13 @@ internal class HereTrafficMonitor(private val context: Context, private val scop
         job = scope.launch(Dispatchers.Main.immediate) {
             for ((endpoint, _) in endpoints) {
                 if (epoch != generation || !HereTraffic.config(context).enabled) return@launch
+                val api = if (endpoint == "flow") TrafficApiEndpoint.HERE_FLOW else TrafficApiEndpoint.HERE_INCIDENTS
+                val ticket = TrafficApiDiagnostics.begin(api)
                 try {
                     val r = withContext(Dispatchers.IO) { HereTraffic.fetch(context, endpoint, position, heading, road, cfg.radius) }
                     if (epoch != generation || !HereTraffic.config(context).enabled) return@launch
+                    TrafficApiDiagnostics.finish(ticket, "OK ${r.count}",
+                        "HTTP 200; ${r.count} records received; ${r.reports.size} usable reports; ${r.hazards.size} possible ahead")
                     failures[endpoint] = 0
                     reportsByEndpoint[endpoint] = r.reports
                     val hazard = r.hazards.firstOrNull()
@@ -155,9 +159,18 @@ internal class HereTrafficMonitor(private val context: Context, private val scop
                     val normal = if (endpoint == "flow") (if (activeHazard) 60L else if (position.speed < 20f) 180L else 120L) else (if (activeHazard) 120L else 300L)
                     val multiplier = if (ratio >= .85) 4 else if (ratio >= .75) 2 else 1
                     next[endpoint] = SystemClock.elapsedRealtime() + normal * multiplier * 1000
-                } catch (e: CancellationException) { throw e }
+                } catch (e: CancellationException) {
+                    TrafficApiDiagnostics.finish(ticket, "Cancelled", "Check cancelled")
+                    throw e
+                }
                 catch (e: Exception) {
                     if (epoch != generation) return@launch
+                    val reason = HereTraffic.error(e)
+                    TrafficApiDiagnostics.finish(ticket, when (e) {
+                        is HereTraffic.BudgetBlocked -> "Budget paused"
+                        is HereTraffic.HttpFailure -> "HTTP ${e.code}"
+                        else -> "Failed"
+                    }, reason)
                     reportsByEndpoint.remove(endpoint)
                     details[endpoint] = "$endpoint: " + HereTraffic.error(e)
                     HereTraffic.detail.value = details.values.joinToString("\n").ifBlank { "No current data" }

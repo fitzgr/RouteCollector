@@ -29,6 +29,7 @@ import com.grant.routecollector.integration.ReceiverBackoff
 import com.grant.routecollector.ui.CommaSettingsNavigation
 import com.grant.routecollector.ui.CommaSettingsPage
 import com.grant.routecollector.ui.CompactRadarCar
+import com.grant.routecollector.ui.CompactRadarStatus
 import com.grant.routecollector.ui.BlindspotEdges
 import com.grant.routecollector.ui.RawRadarDiagnosticsPanel
 import com.grant.routecollector.ui.liveRadarDisplayFrame
@@ -1546,6 +1547,7 @@ private fun RouteCollectorScreen() {
                                 tint = when { commaConnected || commaDiscoveryVerified -> Color(0xFF2EAD52); autoDiscover && discoveryStatus == "Searching for Comma..." -> Color(0xFFFFB300); else -> MaterialTheme.colorScheme.onSurfaceVariant },
                                 modifier = Modifier.size(22.dp)
                             )
+                            CompactRadarStatus(radarFrame.indicators)
                         }
                         Text(BuildConfig.GIT_COMMIT_SHORT, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), maxLines = 1, softWrap = false)
                         Button(onClick = {

@@ -11,6 +11,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -32,20 +36,53 @@ private val rightSignals = listOf(
     BlindspotSignal.RIGHT_APPROACHING
 )
 
+// Same six live readings as the detection overlay. Keep the physical left/right
+// sides fixed; blue indicates telemetry, not confirmation that a lane is clear.
+@Composable
+internal fun CompactRadarStatus(indicators: BlindspotIndicators) {
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Row(
+            modifier = Modifier.width(14.dp).height(22.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            for (signals in listOf(leftSignals, rightSignals)) {
+                Column(
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    for (signal in signals) {
+                        val reading = indicators[signal]
+                        val color = when (reading) {
+                            BlindspotReading.DETECTED -> Color(0xFFD32F2F)
+                            BlindspotReading.MONITORING -> Color(0xFF4F83CC)
+                            BlindspotReading.UNAVAILABLE -> Color(0xFF777777)
+                        }
+                        Box(
+                            Modifier.weight(1f).fillMaxWidth()
+                                .background(color, RoundedCornerShape(1.dp))
+                                .semantics { contentDescription = "${signal.label}, ${reading.label}" }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal fun radarWarningVisible(indicators: BlindspotIndicators, nowMs: Long, dismissedUntilMs: Long): Boolean =
+    nowMs >= dismissedUntilMs && BlindspotSignal.entries.any { indicators[it] == BlindspotReading.DETECTED }
+
 @Composable
 internal fun BoxScope.CompactRadarCar(indicators: BlindspotIndicators) {
     var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     var dismissedUntil by remember { mutableLongStateOf(0L) }
-    val startedAt = remember { SystemClock.elapsedRealtime() }
     LaunchedEffect(Unit) {
         while (true) {
             now = SystemClock.elapsedRealtime()
             delay(100L)
         }
     }
-    val anyRed = (leftSignals + rightSignals).any { indicators[it] == BlindspotReading.DETECTED }
-    val periodicFlash = (now - startedAt) % 60_000L < 1_000L
-    if (now < dismissedUntil || (!anyRed && !periodicFlash)) return
+    if (!radarWarningVisible(indicators, now, dismissedUntil)) return
 
     Dialog(
         onDismissRequest = { dismissedUntil = SystemClock.elapsedRealtime() + 10_000L },

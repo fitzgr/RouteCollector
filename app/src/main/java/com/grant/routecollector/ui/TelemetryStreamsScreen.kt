@@ -73,11 +73,11 @@ internal data class TelemetryConsole(
         copy(latest = snapshot, events = if (events.lastOrNull() == snapshot) events
         else (events + snapshot).takeLast(120))
 
-    fun renderedEvents(): List<String> {
+    fun renderedEvents(modelValues: Boolean = false): List<String> {
         val format = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS z", Locale.CANADA)
         return events.asReversed().map { snapshot ->
             val time = format.format(Date(snapshot.capturedAtMs))
-            "$time  " + snapshot.fields.entries.joinToString("  ") { (key, value) -> "$key=$value" }
+            "$time  " + snapshot.fields.entries.joinToString("  ") { (key, value) -> "$key=" + if (modelValues) formatDriverValue(key, value) else value }
         }
     }
 }
@@ -162,7 +162,7 @@ internal fun TelemetryStreamsScreen(endpoint: String, token: String, onClose: ()
     val supported = stream in catalogue.liveStreams
     val active = stream in enabled
     val console = consoles[stream]
-    val events = remember(console?.events) { console?.renderedEvents().orEmpty() }
+    val events = remember(console?.events, stream) { console?.renderedEvents(stream == "driverStateV2").orEmpty() }
     val fields = catalogue.fieldsFor(stream)
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
@@ -250,6 +250,7 @@ internal fun TelemetryStreamsScreen(endpoint: String, token: String, onClose: ()
                     if (stream != "carState" && supported) {
                         items(console?.latest?.fields?.entries?.toList().orEmpty()) { (field, raw) ->
                             val value = when {
+                                stream == "driverStateV2" -> formatDriverValue(field, raw)
                                 field.endsWith(".dRel") -> raw.toDoubleOrNull()?.let { "%.1f m".format(Locale.CANADA, it) } ?: raw
                                 field.endsWith(".vRel") || field.endsWith(".vLead") -> raw.toDoubleOrNull()?.let { "%.1f km/h".format(Locale.CANADA, it * 3.6) } ?: raw
                                 else -> raw

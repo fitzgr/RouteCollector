@@ -1,6 +1,10 @@
 package com.grant.routecollector.ui
 
 import android.os.SystemClock
+import android.os.Handler
+import android.os.Looper
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.content.Context
 import androidx.compose.ui.platform.LocalContext
 import kotlin.math.roundToInt
@@ -29,6 +33,21 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 private val driverStreams = listOf("driverMonitoringState", "driverStateV2", "deviceState")
+private val parkedStreams = listOf("carState", "selfdriveState")
+
+private fun playDrowsinessAlarm(message: String, speak: (String) -> Unit) {
+    val handler = Handler(Looper.getMainLooper())
+    val tone = runCatching { ToneGenerator(AudioManager.STREAM_ALARM, 100) }.getOrNull()
+    if (tone == null) {
+        speak(message)
+        return
+    }
+    runCatching { tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 550) }
+    handler.postDelayed({
+        runCatching { tone.release() }
+        speak(message)
+    }, 650L)
+}
 private val driverTime = DateTimeFormatter.ofPattern("HH:mm:ss.SSS").withZone(ZoneId.of("America/Toronto"))
 
 internal data class DriverConsoleSample(val stream: String, val sample: TelemetrySnapshot)
@@ -63,6 +82,15 @@ internal fun DriverMonitoringConsole(endpoint: String, token: String, driving: B
         .coerceIn(DriverAttentionDefaults.MIN_EYE_DELAY, DriverAttentionDefaults.MAX_EYE_DELAY)) }
     var enabled by remember(preferences) { mutableStateOf(preferences.getBoolean("enabled", true)) }
     val evaluator = remember(endpoint, token) { DriverAttentionWarnings() }
+    val drowsinessEvaluator = remember(endpoint, token) { DrowsinessDetector() }
+    val testEvaluator = remember(endpoint, token) { DrowsinessDetector() }
+    var liveDrowsiness by remember { mutableStateOf(DrowsinessReading()) }
+    var testReading by remember { mutableStateOf(DrowsinessReading()) }
+    var testArmed by remember { mutableStateOf(false) }
+    var parkConfirmed by remember { mutableStateOf(false) }
+    var testStartedAt by remember { mutableLongStateOf(0L) }
+    var testResult by remember { mutableStateOf("") }
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val warningCallback by rememberUpdatedState(onAttentionWarning)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val configured = (endpoint.startsWith("http://") || endpoint.startsWith("https://")) &&
@@ -77,20 +105,64 @@ internal fun DriverMonitoringConsole(endpoint: String, token: String, driving: B
         evaluator.evaluate(policySample, moving && enabled, awarenessThreshold, eyeDelay, System.currentTimeMillis())
             ?.let(warningCallback)
     }
-    driverStreams.forEach { stream ->
+    val modelSample = latest["driverStateV2"]
+    val side = driverModelSide(policySample, now)
+    val parkedReady = open && canRunParkedTest(latest["carState"], latest["selfdriveState"], speedKph, now)
+    LaunchedEffect(configured, moving, open) {
+        if (configured && (moving || open)) {
+            while (true) {
+                now = System.currentTimeMillis()
+                delay(250L)
+            }
+        }
+    }
+    LaunchedEffect(modelSample, side, moving, enabled, now) {
+        val result = drowsinessEvaluator.evaluate(modelSample, side, moving && enabled, System.currentTimeMillis())
+        liveDrowsiness = result
+        if (result.triggered) playDrowsinessAlarm(DROWSINESS_WARNING, warningCallback)
+    }
+    LaunchedEffect(modelSample, side, parkedReady, testArmed, parkConfirmed, open, now) {
+        val safe = open && parkConfirmed && canRunParkedTest(
+            latest["carState"], latest["selfdriveState"], speedKph, System.currentTimeMillis())
+        if (!safe) {
+            if (testArmed) testResult = "Test stopped: vehicle or connection no longer confirmed stationary."
+            testArmed = false
+            parkConfirmed = false
+        }
+        if (testArmed && SystemClock.elapsedRealtime() - testStartedAt >= 15_000L) {
+            testArmed = false
+            testResult = "Test timed out. Ensure the camera sees your face; no alarm was confirmed."
+        }
+        val result = testEvaluator.evaluate(modelSample, side, safe && testArmed, System.currentTimeMillis())
+        testReading = result
+        if (result.triggered && safe && testArmed) {
+            testResult = "Alert triggered after " + formatDriverValue("duration", (result.durationMs / 1000.0).toString()) + " s of sampled closure."
+            testArmed = false
+            playDrowsinessAlarm("Test. $DROWSINESS_WARNING", warningCallback)
+        }
+    }
+    (driverStreams + parkedStreams).forEach { stream ->
         key(stream) {
-            val subscribe = configured && (stream != "deviceState" || open)
-            LaunchedEffect(endpoint, token, lifecycle, subscribe) {
+            val subscribe = configured && (stream !in parkedStreams && stream != "deviceState" || open)
+            val intervalMs = when {
+                stream == "driverStateV2" && (moving || open) -> 250L
+                stream in parkedStreams -> 400L
+                stream == "driverMonitoringState" && (moving || open) -> 500L
+                else -> 1000L
+            }
+            LaunchedEffect(endpoint, token, lifecycle, subscribe, intervalMs) {
                 if (!subscribe) return@LaunchedEffect
                 lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                     val client = DriveBuddyShadowClient(endpoint, token)
-                    val backoff = ReceiverBackoff(1000L)
+                    val backoff = ReceiverBackoff(intervalMs)
                     try {
                         while (true) {
                             val start = SystemClock.elapsedRealtime()
                             var reached = false
                             try {
-                                val sample = withContext(Dispatchers.IO) { client.readAuxTelemetry(stream) }
+                                val sample = withContext(Dispatchers.IO) {
+                                    if (stream == "carState") client.readTelemetry() else client.readAuxTelemetry(stream)
+                                }
                                 reached = true
                                 val fresh = sample?.takeIf { it.isFresh(System.currentTimeMillis()) }
                                 statuses[stream] = when {
@@ -100,7 +172,7 @@ internal fun DriverMonitoringConsole(endpoint: String, token: String, driving: B
                                 }
                                 if (fresh == null) latest.remove(stream) else {
                                     latest[stream] = fresh
-                                    history = retainDriverSamples(history, DriverConsoleSample(stream, fresh))
+                                    if (stream in driverStreams) history = retainDriverSamples(history, DriverConsoleSample(stream, fresh))
                                 }
                             } catch (e: CancellationException) { throw e }
                             catch (e: Exception) {
@@ -132,6 +204,9 @@ internal fun DriverMonitoringConsole(endpoint: String, token: String, driving: B
                 (statuses[driverStreams[0]] ?: "Connecting") + " | Model: " +
                 (statuses[driverStreams[1]] ?: "Connecting"),
                 style = MaterialTheme.typography.labelSmall)
+            if (moving && enabled) Text(
+                if (liveDrowsiness.reliable) "Eye-closure advisory: sampling" else "Eye-closure advisory: insufficient data",
+                style = MaterialTheme.typography.labelSmall)
             if (policy != null) Text(driverPolicySummary(policy), maxLines = 2,
                 overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
         }
@@ -141,6 +216,59 @@ internal fun DriverMonitoringConsole(endpoint: String, token: String, driving: B
             text = {
                 Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Drowsiness indicators", style = MaterialTheme.typography.titleMedium)
+                    val model = modelSample?.takeIf { freshDriverSample(it, now) }?.fields.orEmpty()
+                    val prefix = side
+                    fun score(field: String): String {
+                        val key = prefix?.let { "$it.$field" } ?: return "Unavailable"
+                        return model[key]?.let { formatDriverValue(key, it) } ?: "Unavailable"
+                    }
+                    Text("Driver side: " + when (prefix) {
+                        "leftDriverData" -> "Left-hand drive"
+                        "rightDriverData" -> "Right-hand drive"
+                        else -> "Unavailable"
+                    }, style = MaterialTheme.typography.bodySmall)
+                    Text("Left eye closure (blink score): " + score("leftBlinkProb"))
+                    Text("Right eye closure (blink score): " + score("rightBlinkProb"))
+                    Text("Sleep score: " + score("sleepProb"))
+                    Text("Face confidence: " + score("faceProb"))
+                    val pitch = policySample?.takeIf { freshDriverSample(it, now) }
+                        ?.fields?.get("visionPolicyState.pose.pitch")
+                    Text("Head pitch (native): " + (pitch?.let { formatDriverValue("pitch", it) } ?: "Unavailable"))
+                    val closure = if (testArmed) testReading else liveDrowsiness
+                    Text("Sampled eye closure: " + if (closure.reliable)
+                        formatDriverValue("duration", (closure.durationMs / 1000.0).toString()) + " s" else "Unavailable",
+                        style = MaterialTheme.typography.bodyMedium)
+                    Text("Experimental advisory: sustained high scores in both eyes; normal blinks should not trigger. Missing, uncertain or stale signals cannot establish alertness.", style = MaterialTheme.typography.bodySmall)
+                    HorizontalDivider()
+                    Text("Parked drowsiness test", style = MaterialTheme.typography.titleSmall)
+                    Text("Shift to Park, apply the parking brake and disengage cruise/openpilot. Never close your eyes while driving. Tests stop if motion or loss of fresh confirmation is detected.", style = MaterialTheme.typography.bodySmall)
+                    Text(if (parkedReady) "Stationary / controls disabled" else "Waiting for fresh standstill and disabled controls", style = MaterialTheme.typography.labelMedium)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = parkConfirmed, enabled = parkedReady && !testArmed,
+                            onCheckedChange = { parkConfirmed = it })
+                        Text("I am in Park with parking brake applied.")
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(enabled = parkedReady && parkConfirmed && !testArmed, onClick = {
+                            if (canRunParkedTest(latest["carState"], latest["selfdriveState"], speedKph, System.currentTimeMillis())) {
+                                playDrowsinessAlarm("Test. $DROWSINESS_WARNING", warningCallback)
+                                testResult = "Sound test requested. Confirm that you heard it."
+                            }
+                        }) { Text("Test sound") }
+                        Button(enabled = parkedReady && parkConfirmed && side != null, onClick = {
+                            if (testArmed) {
+                                testArmed = false
+                                testResult = "Test cancelled."
+                            } else if (canRunParkedTest(latest["carState"], latest["selfdriveState"], speedKph, System.currentTimeMillis())) {
+                                testStartedAt = SystemClock.elapsedRealtime()
+                                testResult = "Live test armed. While parked, close both eyes briefly until alert, then reopen."
+                                testArmed = true
+                            }
+                        }) { Text(if (testArmed) "Cancel test" else "Live detection") }
+                    }
+                    if (testResult.isNotBlank()) Text(testResult, style = MaterialTheme.typography.bodySmall)
+                    HorizontalDivider()
                     Text("Extra attention warnings", style = MaterialTheme.typography.titleSmall)
                     Text("Keep attention on the road; adjust settings when safely parked.", style = MaterialTheme.typography.bodySmall)
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -161,15 +289,17 @@ internal fun DriverMonitoringConsole(endpoint: String, token: String, driving: B
                         eyeDelay = it.roundToInt()
                         preferences.edit().putInt("eye_delay_seconds", eyeDelay).apply()
                     }, enabled = enabled, valueRange = 1f..4f, steps = 2)
-                    Text("Saved automatically. Supplemental warnings only while recording a moving drive on this live screen; native Comma monitoring is unchanged. The signals can miss fatigue; stop safely if sleepy.", style = MaterialTheme.typography.bodySmall)
+                    Text("Saved automatically. Supplemental warnings work while recording a moving drive with the Drive Buddy map active; native Comma monitoring is unchanged. The signals can miss fatigue; stop safely if sleepy.", style = MaterialTheme.typography.bodySmall)
                     HorizontalDivider()
-                    Text("Read-only Comma signals; approximately one sample per second per stream, latest 30 samples. Model scores are not a diagnosis or an assurance of alertness. Historical samples are timestamped, not current status.",
+                    Text("Read-only Comma signals; model polled up to four times per second while monitoring, latest 30 samples. Numeric model values are rounded only for display. Historical samples are timestamped, not current status.",
                         style = MaterialTheme.typography.bodySmall)
                     driverStreams.forEach { stream ->
                         Text("$stream: ${statuses[stream] ?: "Unavailable"}", style = MaterialTheme.typography.labelMedium)
                         latest[stream]?.let { sample ->
                             Text(driverTime.format(Instant.ofEpochMilli(sample.capturedAtMs)) + "\n" +
-                                sample.fields.entries.joinToString("\n") { (field, value) -> "$field = $value" },
+                                sample.fields.entries.joinToString("\n") { (field, value) ->
+                                    "$field = " + if (stream == "driverStateV2") formatDriverValue(field, value) else value
+                                },
                                 style = MaterialTheme.typography.bodySmall)
                         }
                     }
@@ -178,7 +308,9 @@ internal fun DriverMonitoringConsole(endpoint: String, token: String, driving: B
                     if (history.isEmpty()) Text("No live samples received.")
                     history.asReversed().forEach { entry ->
                         Text(driverTime.format(Instant.ofEpochMilli(entry.sample.capturedAtMs)) + "  " + entry.stream +
-                            "\n" + entry.sample.fields.entries.joinToString("  ") { (field, value) -> "$field=$value" },
+                            "\n" + entry.sample.fields.entries.joinToString("  ") { (field, value) ->
+                                "$field=" + if (entry.stream == "driverStateV2") formatDriverValue(field, value) else value
+                            },
                             style = MaterialTheme.typography.bodySmall)
                     }
                 }

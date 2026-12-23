@@ -3,7 +3,7 @@ package com.grant.routecollector.ui
 internal object TelemetryStreamCatalogue {
     const val schemaVersion = "Legacy catalogue + current Comma bridge"
 
-    val liveStreams = setOf("carState", "controlsState", "radarState", "driverMonitoringState", "selfdriveState", "longitudinalPlan")
+    val liveStreams = setOf("carState", "controlsState", "radarState", "driverMonitoringState", "driverStateV2", "selfdriveState", "longitudinalPlan")
 
     val mainStreams = listOf(
         "carState", "controlsState", "radarState", "modelV2", "liveLocationKalman", "navInstruction",

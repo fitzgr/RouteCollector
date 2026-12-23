@@ -45,7 +45,7 @@ class TelemetryStreamCatalogueTest {
     }
 
     @Test fun onlyMappedStreamsArePolled() {
-        assertEquals(setOf("carState", "controlsState", "radarState", "driverMonitoringState", "selfdriveState", "longitudinalPlan"), catalogue.liveStreams)
+        assertEquals(setOf("carState", "controlsState", "radarState", "driverMonitoringState", "driverStateV2", "selfdriveState", "longitudinalPlan"), catalogue.liveStreams)
         assertTrue(catalogue.fieldsFor("radarState").contains("leadOne.present"))
         assertTrue(catalogue.fieldsFor("can").isEmpty())
         assertTrue(catalogue.fieldsFor("carState").containsAll(listOf("cruiseState.speed", "cruiseState.speedCluster", "vCruise", "vCruiseCluster", "toyotaCanSpeedKph", "toyotaCanSpeedCapturedAtMs")))

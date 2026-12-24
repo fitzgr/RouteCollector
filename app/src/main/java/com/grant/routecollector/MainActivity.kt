@@ -355,6 +355,7 @@ private fun RouteCollectorScreen() {
         }
     }
     val collectedSpeed by TrackingState.currentSpeedIsCollected.collectAsStateWithLifecycle()
+    val mappedSpeed by TrackingState.currentSpeedIsMapped.collectAsStateWithLifecycle()
     var showSettings by remember { mutableStateOf(false) }
     var settingsSection by remember { mutableStateOf("Update") }
     var driveSummary by remember { mutableStateOf<DriveSummary?>(null) }
@@ -756,7 +757,7 @@ private fun RouteCollectorScreen() {
     }
 
     suspend fun saveBoundaryMarker(marker: MarkerEntity) {
-        if (marker.kind in setOf("speed","speed_advance","community_safety_zone_start","community_safety_zone_end","senior_safety_zone_start","senior_safety_zone_end","red_light_camera","camera")) {
+        if (marker.kind in setOf("community_safety_zone_start","community_safety_zone_end","senior_safety_zone_start","senior_safety_zone_end","red_light_camera","camera")) {
             val nearby = dao.markersOfKindInBox(marker.kind, marker.latitude - 0.002, marker.latitude + 0.002, marker.longitude - 0.002, marker.longitude + 0.002)
             nearby.forEach { old ->
                 val d = FloatArray(1)
@@ -810,7 +811,7 @@ private fun RouteCollectorScreen() {
             if (restored != TrackingState.activeZoneKinds.value) TrackingState.activeZoneKinds.value = restored
 
             // Keep only the newest marker when same-kind captures overlap in the same place.
-            val dedupeKinds = setOf("red_light_camera","camera","deer_zone_enter","speed","speed_advance","community_safety_zone_start","community_safety_zone_end","senior_safety_zone_start","senior_safety_zone_end")
+            val dedupeKinds = setOf("red_light_camera","camera","deer_zone_enter","community_safety_zone_start","community_safety_zone_end","senior_safety_zone_start","senior_safety_zone_end")
             val kept = mutableListOf<MarkerEntity>()
             markers.filter { it.kind in dedupeKinds }.sortedByDescending { it.timestamp }.forEach { candidate ->
                 val overlapsNewer = kept.any { newer ->
@@ -1378,7 +1379,7 @@ private fun RouteCollectorScreen() {
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            "${if (collectedSpeed) "Collected" else "Posted"} ${postedSpeed?.let { "$it km/h" } ?: "Pending"}   Actual ${actualSpeed?.let { "${it.toInt()} km/h" } ?: "--"}",
+                            "${if (collectedSpeed) "Collected" else if (mappedSpeed) "Mapped" else "Posted"} ${postedSpeed?.let { "$it km/h" } ?: "Pending"}   Actual ${actualSpeed?.let { "${it.toInt()} km/h" } ?: "--"}",
                             style = MaterialTheme.typography.bodyLarge,
                             modifier = Modifier.weight(1f)
                         )
@@ -1601,12 +1602,13 @@ private fun RouteCollectorScreen() {
                                             driveId = driveId, timestamp = System.currentTimeMillis(),
                                             latitude = point.latitude, longitude = point.longitude,
                                             kind = if (advance) "speed_advance" else "speed",
-                                            note = (if (advance) "Speed limit $speedToSave advance sign" else "Speed limit $speedToSave") + "; bearing=${travelBearing?.roundToInt() ?: -1}"
+                                            note = (if (advance) "Speed limit $speedToSave advance sign" else "Speed limit $speedToSave") + "; bearing=${travelBearing?.roundToInt() ?: -1}" + TrackingState.roadIdentityNote(point.latitude, point.longitude)
                                         ))
                                         if (advance) {
                                             // The next speed marker will usually start the announced zone.
                                             markerType = "Zone begins"
                                         } else {
+                                            TrackingState.currentSpeedIsMapped.value = false
                                             TrackingState.currentSpeedIsCollected.value = true
                                             TrackingState.currentPostedSpeed.value = speedToSave
                                         }
@@ -1898,3 +1900,4 @@ private fun RouteCollectorScreen() {
             }
         }
     }
+

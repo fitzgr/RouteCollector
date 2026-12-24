@@ -25,6 +25,16 @@ object TrackingState {
     val latestBearingDegrees = MutableStateFlow<Float?>(null)
     val currentPostedSpeed = MutableStateFlow<Int?>(null)
     val currentSpeedIsCollected = MutableStateFlow(false)
+    // Mapped values are advisory only; the existing receiver still requires a collected capture.
+    val currentSpeedIsMapped = MutableStateFlow(false)
+    data class RoadIdentity(val wayId: Long, val latitude: Double, val longitude: Double)
+    @Volatile var roadIdentity: RoadIdentity? = null
+    fun roadIdentityNote(latitude: Double, longitude: Double): String {
+        val identity = roadIdentity ?: return ""
+        val distance = FloatArray(1)
+        android.location.Location.distanceBetween(latitude, longitude, identity.latitude, identity.longitude, distance)
+        return if (distance[0] <= 20f) "; roadWay=${identity.wayId}" else ""
+    }
     val activeZoneKinds = MutableStateFlow<Set<String>>(emptySet())
     val activeRoadAlerts = MutableStateFlow<Set<String>>(emptySet())
     val overSpeedActive = MutableStateFlow(false)
@@ -57,3 +67,4 @@ object TrackingState {
         driverAlert.value = DriverAlert(text = text, kind = kind, markerId = markerId)
     }
 }
+

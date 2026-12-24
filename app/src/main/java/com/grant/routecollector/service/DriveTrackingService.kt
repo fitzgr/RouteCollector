@@ -30,6 +30,8 @@ import com.grant.routecollector.BuildConfig
 import com.grant.routecollector.integration.DriveBuddyShadowClient
 import com.grant.routecollector.data.*
 import com.grant.routecollector.map.RoadSpeedResolver
+import com.grant.routecollector.map.PermanentRoadSpeedResolver
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -99,6 +101,9 @@ class DriveTrackingService : Service(), TextToSpeech.OnInitListener, SensorEvent
     private val previousMarkerDistances = mutableMapOf<Long, Float>()
     private val markerBearingCache = mutableMapOf<Long, Float?>()
     private var currentSpeedLimit: Int? = null
+    @Volatile private var permanentRoadResolver = PermanentRoadSpeedResolver()
+    @Volatile private var latestFixTime = 0L
+    @Volatile private var mappedSpeedActive = false
     private var overSpeedAlertActive = false
     private var overSpeedSinceElapsedRealtime: Long? = null
     private val activeDeerPairIds = mutableSetOf<String>()
@@ -139,7 +144,7 @@ class DriveTrackingService : Service(), TextToSpeech.OnInitListener, SensorEvent
         override fun onLocationResult(result: LocationResult) {
             val id = driveId ?: return
             for (location in result.locations) {
-                TrackingState.latestLat.value = location.latitude; TrackingState.latestLon.value = location.longitude
+                latestFixTime = location.elapsedRealtimeNanos; TrackingState.latestLat.value = location.latitude; TrackingState.latestLon.value = location.longitude
                 val actualSpeedKph = if (location.hasSpeed()) location.speed * 3.6f else null
                 updateBrakingFromGps(location)
                 TrackingState.latestSpeedKph.value = actualSpeedKph; updateTravelBearing(location, actualSpeedKph); clearSafetyZonesAfterTurn(); clearCollectedSpeedAfterTurn(location); bootstrapPostedSpeedFromOsm(location); checkOverSpeedThreshold(actualSpeedKph); if (checkNoMovementAutoEnd(location, actualSpeedKph)) return
@@ -249,7 +254,7 @@ class DriveTrackingService : Service(), TextToSpeech.OnInitListener, SensorEvent
                 driveId = intent.getLongExtra(EXTRA_DRIVE_ID, -1L).takeIf { it > 0 }
                 driveId?.let {
                     warnedReductionMarkerIds.clear(); announcedMarkerIds.clear(); warnedCameraMarkerIds.clear(); verifiedCameraMarkerIds.clear(); camerasCurrentlyInRange.clear(); passiveReverseMarkerIds.clear(); previousMarkerDistances.clear(); markerBearingCache.clear()
-                    previousLocationForBearing = null; currentTravelBearing = null; currentSpeedLimit = null; previousSpeedMps = null; previousSpeedTimeMillis = null; latestGpsDecelG = 0f; lastHardBrakeElapsedRealtime = 0L; overSpeedAlertActive = false; overSpeedSinceElapsedRealtime = null; activeDeerPairIds.clear(); noMovementSinceElapsedRealtime = null; noMovementAnchor = null; drivingWasConfirmed = false; lastOsmSpeedAttemptElapsedRealtime = 0L; osmSpeedLookupInFlight = false; speedZoneManuallyCleared = false; lastSpeedRoadBearing = null; resolvedRoadName = null; collectedSpeedRoadName = null
+                    permanentRoadResolver = PermanentRoadSpeedResolver(); mappedSpeedActive = false; TrackingState.currentSpeedIsMapped.value = false; TrackingState.roadIdentity = null; previousLocationForBearing = null; currentTravelBearing = null; currentSpeedLimit = null; previousSpeedMps = null; previousSpeedTimeMillis = null; latestGpsDecelG = 0f; lastHardBrakeElapsedRealtime = 0L; overSpeedAlertActive = false; overSpeedSinceElapsedRealtime = null; activeDeerPairIds.clear(); noMovementSinceElapsedRealtime = null; noMovementAnchor = null; drivingWasConfirmed = false; lastOsmSpeedAttemptElapsedRealtime = 0L; osmSpeedLookupInFlight = false; speedZoneManuallyCleared = false; lastSpeedRoadBearing = null; resolvedRoadName = null; collectedSpeedRoadName = null
                     TrackingState.recentZones.value = emptyList(); TrackingState.walkingAutoStopSeconds.value = null; TrackingState.hardBrakeActive.value = false; TrackingState.hardBrakeG.value = 0f; TrackingState.hardBrakeCount.value = 0; TrackingState.completedDriveId.value = null; TrackingState.currentPostedSpeed.value = null; TrackingState.currentSpeedIsCollected.value = false; TrackingState.latestSpeedKph.value = null; TrackingState.latestBearingDegrees.value = null; TrackingState.activeZoneKinds.value = emptySet(); TrackingState.currentSpeedIsCollected.value = false; TrackingState.activeDriveId.value = it
                     startForeground(NOTIFICATION_ID, buildNotification()); beginUpdates()
                 }
@@ -359,12 +364,15 @@ class DriveTrackingService : Service(), TextToSpeech.OnInitListener, SensorEvent
         osmSpeedLookupInFlight = true
         val latitude = location.latitude
         val longitude = location.longitude
+        val resolver = permanentRoadResolver
+        val heading = currentTravelBearing?.toDouble()
         scope.launch {
             try {
                 val result = RoadSpeedResolver.findPostedSpeed(latitude, longitude)
                 if (result != null && driveId != null && !speedZoneManuallyCleared) {
                     val previousRoad = resolvedRoadName
                     resolvedRoadName = result.roadName ?: previousRoad
+                    if (mappedSpeedActive) return@launch
                     val collected = TrackingState.currentSpeedIsCollected.value
                     val roadChanged = collected && collectedSpeedRoadName != null && result.roadName != null &&
                         !collectedSpeedRoadName.equals(result.roadName, ignoreCase = true)
@@ -384,11 +392,17 @@ class DriveTrackingService : Service(), TextToSpeech.OnInitListener, SensorEvent
                     }
                 }
             } finally {
-                osmSpeedLookupInFlight = false
+                try {
+                    if (resolver === permanentRoadResolver && driveId != null) resolver.refresh(latitude, longitude, heading)
+                } finally {
+                    osmSpeedLookupInFlight = false
+                }
             }
         }
     }
     private fun clearSpeedZone() {
+        mappedSpeedActive = false
+        TrackingState.currentSpeedIsMapped.value = false
         currentSpeedLimit = null
         TrackingState.currentSpeedIsCollected.value = false
         TrackingState.currentPostedSpeed.value = null
@@ -491,15 +505,57 @@ class DriveTrackingService : Service(), TextToSpeech.OnInitListener, SensorEvent
     }
 
     private suspend fun announceNearbyRoadFacts(location: Location) {
-        val facts = dao.getSpokenRoadFacts(); val cameraWarningMetres = getSharedPreferences(PREFS, MODE_PRIVATE).getInt(PREF_CAMERA_WARNING_METRES, 200).toFloat(); val deerFacts = facts.filter { it.kind == "deer_zone_enter" }
+        val facts = dao.getSpokenRoadFacts()
+        val heading = if (location.hasBearing()) location.bearing.toDouble() else currentTravelBearing?.toDouble()
+        val speedFacts = facts.filter { it.kind == "speed" }.map { fact ->
+            if (parseCapturedBearing(fact.note) != null) fact
+            else markerBearing(fact)?.let { fact.copy(note = fact.note + "; bearing=${it.toInt()}") } ?: fact
+        }
+        val match = if (location.hasAccuracy() && location.accuracy <= 25f)
+            permanentRoadResolver.match(location.latitude, location.longitude, heading, speedFacts) else null
+        val mapped = withContext(Dispatchers.Main.immediate) {
+            if (driveId == null || latestFixTime != location.elapsedRealtimeNanos) false
+            else {
+                TrackingState.roadIdentity = match?.let { TrackingState.RoadIdentity(it.wayId, location.latitude, location.longitude) }
+                applyMappedSpeed(match?.observation?.speed)
+                match != null
+            }
+        }
+        val cameraWarningMetres = getSharedPreferences(PREFS, MODE_PRIVATE).getInt(PREF_CAMERA_WARNING_METRES, 200).toFloat(); val deerFacts = facts.filter { it.kind == "deer_zone_enter" }
         val observedCameraIds = mutableSetOf<Long>()
         for (fact in facts) {
             if (fact.kind == "red_light_camera" || fact.kind == "camera") observedCameraIds += fact.id
             val result = FloatArray(1); Location.distanceBetween(location.latitude, location.longitude, fact.latitude, fact.longitude, result); val distance = result[0]; val previousDistance = previousMarkerDistances[fact.id]; val approaching = previousDistance == null || distance < previousDistance; previousMarkerDistances[fact.id] = distance
-            when (fact.kind) { "speed", "speed_advance" -> handleDirectionalSpeedFact(fact, distance, approaching); "red_light_camera", "camera" -> handleRedLightCamera(fact, distance, approaching, cameraWarningMetres); "deer_zone_enter" -> handleDeerZoneFact(fact, deerFacts, distance, approaching); "pedestrian_crossing" -> handlePedestrianCrossing(fact, distance, approaching); "passing_zone_start", "passing_zone_end" -> handlePassingZone(fact, distance, approaching); else -> handleZoneFact(fact, distance, approaching) }
+            when (fact.kind) { "speed" -> if ((!mapped || fact.note.contains("edited segment")) && latestFixTime == location.elapsedRealtimeNanos && driveId != null) handleDirectionalSpeedFact(fact, distance, approaching); "speed_advance" -> handleDirectionalSpeedFact(fact, distance, approaching); "red_light_camera", "camera" -> handleRedLightCamera(fact, distance, approaching, cameraWarningMetres); "deer_zone_enter" -> handleDeerZoneFact(fact, deerFacts, distance, approaching); "pedestrian_crossing" -> handlePedestrianCrossing(fact, distance, approaching); "passing_zone_start", "passing_zone_end" -> handlePassingZone(fact, distance, approaching); else -> handleZoneFact(fact, distance, approaching) }
         }
         camerasCurrentlyInRange.retainAll(observedCameraIds)
         TrackingState.activeRoadAlerts.value = if (camerasCurrentlyInRange.isNotEmpty()) TrackingState.activeRoadAlerts.value + "camera" else TrackingState.activeRoadAlerts.value - "camera"
+    }
+
+    private fun applyMappedSpeed(speed: Int?) {
+        if (speed == null) {
+            if (mappedSpeedActive) {
+                mappedSpeedActive = false
+                TrackingState.currentSpeedIsMapped.value = false
+                if (!TrackingState.currentSpeedIsCollected.value) {
+                    currentSpeedLimit = null
+                    TrackingState.currentPostedSpeed.value = null
+                    lastOsmSpeedAttemptElapsedRealtime = 0L
+                }
+            }
+            return
+        }
+        val explicitCapture = TrackingState.currentSpeedIsCollected.value &&
+            TrackingState.currentPostedSpeed.value == speed
+        if (!explicitCapture) TrackingState.currentSpeedIsCollected.value = false
+        mappedSpeedActive = !explicitCapture
+        TrackingState.currentSpeedIsMapped.value = !explicitCapture
+        if (currentSpeedLimit != speed || TrackingState.currentPostedSpeed.value != speed) {
+            currentSpeedLimit = speed
+            TrackingState.currentPostedSpeed.value = speed
+            overSpeedAlertActive = false
+            overSpeedSinceElapsedRealtime = null
+        }
     }
 
     private suspend fun handleDirectionalSpeedFact(fact: MarkerEntity, distance: Float, approaching: Boolean) {
@@ -509,7 +565,7 @@ class DriveTrackingService : Service(), TextToSpeech.OnInitListener, SensorEvent
         if (fact.kind == "speed_advance") { if (approaching && distance <= ACTIVE_ZONE_RADIUS_METRES && fact.id !in announcedMarkerIds) { announcedMarkerIds += fact.id; speak("Reduce to $targetSpeed ahead") }; return }
         val current = currentSpeedLimit
         if (current != null && targetSpeed < current && fact.id !in warnedReductionMarkerIds && approaching && distance <= REDUCTION_WARNING_RADIUS_METRES && distance > ACTIVE_ZONE_RADIUS_METRES) { warnedReductionMarkerIds += fact.id; speak("Reduce to $targetSpeed") }
-        if (fact.id !in announcedMarkerIds && approaching && distance <= ACTIVE_ZONE_RADIUS_METRES) { announcedMarkerIds += fact.id; currentSpeedLimit = targetSpeed; TrackingState.currentSpeedIsCollected.value = true; speedZoneManuallyCleared = false; lastSpeedRoadBearing = currentTravelBearing; collectedSpeedRoadName = resolvedRoadName; TrackingState.currentPostedSpeed.value = targetSpeed; overSpeedAlertActive = false; TrackingState.rememberZone(fact.id, "speed", "$targetSpeed km/h speed zone", fact.note); speak("$targetSpeed kilometre zone active") }
+        if (fact.id !in announcedMarkerIds && approaching && distance <= ACTIVE_ZONE_RADIUS_METRES) { announcedMarkerIds += fact.id; currentSpeedLimit = targetSpeed; TrackingState.currentSpeedIsMapped.value = false; TrackingState.currentSpeedIsCollected.value = true; speedZoneManuallyCleared = false; lastSpeedRoadBearing = currentTravelBearing; collectedSpeedRoadName = resolvedRoadName; TrackingState.currentPostedSpeed.value = targetSpeed; overSpeedAlertActive = false; TrackingState.rememberZone(fact.id, "speed", "$targetSpeed km/h speed zone", fact.note); speak("$targetSpeed kilometre zone active") }
     }
 
     private fun handleDeerZoneFact(fact: MarkerEntity, deerFacts: List<MarkerEntity>, distance: Float, approaching: Boolean) {
@@ -755,9 +811,10 @@ class DriveTrackingService : Service(), TextToSpeech.OnInitListener, SensorEvent
         musicPausedForPrompt = false
         dispatchMediaCommand(KeyEvent.KEYCODE_MEDIA_PLAY)
     }
-    private fun stopTracking() { client.removeLocationUpdates(callback); val id = driveId; if (id != null) TrackingState.completedDriveId.value = id; if (id != null) scope.launch { dao.getDrive(id)?.let { dao.updateDrive(it.copy(endedAt = System.currentTimeMillis())) }; runCatching { RouteDataExporter.exportToDownloads(this@DriveTrackingService, dao, automatic = true) }.onFailure { Log.e("RouteCollectorBackup", "Automatic route backup failed", it) } }; driveId = null; currentSpeedLimit = null; overSpeedAlertActive = false; noMovementSinceElapsedRealtime = null; noMovementAnchor = null; previousMarkerDistances.clear(); markerBearingCache.clear(); TrackingState.activeDriveId.value = null; TrackingState.currentPostedSpeed.value = null; TrackingState.currentSpeedIsCollected.value = false; TrackingState.latestSpeedKph.value = null; TrackingState.latestBearingDegrees.value = null; TrackingState.activeZoneKinds.value = emptySet(); TrackingState.activeRoadAlerts.value = emptySet(); TrackingState.overSpeedActive.value = false; TrackingState.walkingAutoStopSeconds.value = null; TrackingState.hardBrakeActive.value = false; stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
+    private fun stopTracking() { mappedSpeedActive = false; TrackingState.currentSpeedIsMapped.value = false; TrackingState.roadIdentity = null; permanentRoadResolver = PermanentRoadSpeedResolver(); client.removeLocationUpdates(callback); val id = driveId; if (id != null) TrackingState.completedDriveId.value = id; if (id != null) scope.launch { dao.getDrive(id)?.let { dao.updateDrive(it.copy(endedAt = System.currentTimeMillis())) }; runCatching { RouteDataExporter.exportToDownloads(this@DriveTrackingService, dao, automatic = true) }.onFailure { Log.e("RouteCollectorBackup", "Automatic route backup failed", it) } }; driveId = null; currentSpeedLimit = null; overSpeedAlertActive = false; noMovementSinceElapsedRealtime = null; noMovementAnchor = null; previousMarkerDistances.clear(); markerBearingCache.clear(); TrackingState.activeDriveId.value = null; TrackingState.currentPostedSpeed.value = null; TrackingState.currentSpeedIsCollected.value = false; TrackingState.latestSpeedKph.value = null; TrackingState.latestBearingDegrees.value = null; TrackingState.activeZoneKinds.value = emptySet(); TrackingState.activeRoadAlerts.value = emptySet(); TrackingState.overSpeedActive.value = false; TrackingState.walkingAutoStopSeconds.value = null; TrackingState.hardBrakeActive.value = false; stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
     private fun createChannel() { getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(CHANNEL_ID, "Drive tracking", NotificationManager.IMPORTANCE_LOW)) }
     private fun buildNotification() = NotificationCompat.Builder(this, CHANNEL_ID).setSmallIcon(android.R.drawable.ic_menu_mylocation).setContentTitle("Route Collector is recording").setContentText("GPS recording and route alerts are active").setOngoing(true).setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).build()
     override fun onDestroy() { sensorManager.unregisterListener(this); client.removeLocationUpdates(callback); speechDestroyed = true; mainHandler.removeCallbacksAndMessages(null); pendingSpeech.clear(); outstandingSpeech.clear(); tts?.stop(); tts?.shutdown(); restoreInterruptedMusic(); scope.cancel(); super.onDestroy() }
     override fun onBind(intent: Intent?): IBinder? = null
 }
+

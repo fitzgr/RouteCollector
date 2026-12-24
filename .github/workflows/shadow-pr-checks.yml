@@ -1,6 +1,11 @@
-name: Verify DriveBuddy shadow bridge PR
+name: Verify DriveBuddy main and shadow bridge PR
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'app/**'
+      - '.github/workflows/shadow-pr-checks.yml'
   pull_request:
     branches: [main]
     paths:
@@ -32,4 +37,10 @@ jobs:
       - name: Build debug APK without publishing or changing signing keys
         run: |
           chmod +x ./gradlew
-          ./gradlew :app:assembleDebug --no-daemon
+          ./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon
+      - name: Upload validation APK (not the phone update channel)
+        uses: actions/upload-artifact@v4
+        with:
+          name: main-validation-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+

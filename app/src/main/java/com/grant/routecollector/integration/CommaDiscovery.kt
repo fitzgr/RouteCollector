@@ -2,6 +2,7 @@ package com.grant.routecollector.integration
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.security.NetworkSecurityPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -107,76 +108,142 @@ internal object CommaDiscovery {
         return HotspotScan(unique, notes.joinToString("\n"))
     }
 
-    private fun request(host: String, token: String?, timeout: Int): Pair<Int, JSONObject>? = runCatching {
-        val connection = URL("http://$host:$port/v1/telemetry")
-            .openConnection(Proxy.NO_PROXY) as HttpURLConnection
-        try {
-            connection.requestMethod = "GET"
-            connection.instanceFollowRedirects = false
-            connection.useCaches = false
-            connection.connectTimeout = timeout
-            connection.readTimeout = timeout
-            connection.setRequestProperty("Accept", "application/json")
-            if (token != null) connection.setRequestProperty("X-DriveBuddy-Token", token)
-            val code = connection.responseCode
-            if (code != 200 && code != 401) return@runCatching null
-            val body = (if (code == 401) connection.errorStream else connection.inputStream)
-                ?.bufferedReader()?.use { reader ->
-                    val chars = CharArray(16385)
-                    var used = 0
-                    while (used < chars.size) {
-                        val n = reader.read(chars, used, chars.size - used)
-                        if (n < 0) break
-                        used += n
-                    }
-                    if (used == chars.size) return@runCatching null
-                    String(chars, 0, used)
-                } ?: return@runCatching null
-            code to JSONObject(body)
-        } finally { connection.disconnect() }
-    }.getOrNull()
+    // Both the original release receiver and the newer telemetry receiver expose
+    // this small, authenticated read-only endpoint, even when the car is asleep.
+    internal const val identityPath = "/v1/blindspots"
+    internal const val telemetryPath = "/v1/telemetry"
+
+    internal data class Probe(val code: Int? = null, val body: JSONObject? = null, val failure: String? = null) {
+        val response: Pair<Int, JSONObject>? get() = if (code != null && body != null) code to body else null
+        val detail: String get() = listOfNotNull(code?.let { "HTTP $it" }, failure).joinToString(" — ").ifEmpty { "No response" }
+    }
+
+    private fun request(host: String, apiPath: String, token: String?, timeout: Int): Probe {
+        var status: Int? = null
+        return try {
+            val connection = URL("http://$host:$port$apiPath")
+                .openConnection(Proxy.NO_PROXY) as HttpURLConnection
+            try {
+                connection.requestMethod = "GET"
+                connection.instanceFollowRedirects = false
+                connection.useCaches = false
+                connection.connectTimeout = timeout
+                connection.readTimeout = timeout
+                connection.setRequestProperty("Accept", "application/json")
+                if (token != null) connection.setRequestProperty("X-DriveBuddy-Token", token)
+                status = connection.responseCode
+                if (status != 200 && status != 401) return Probe(code = status)
+                val body = (if (status == 401) connection.errorStream else connection.inputStream)
+                    ?.bufferedReader()?.use { reader ->
+                        val chars = CharArray(16385)
+                        var used = 0
+                        while (used < chars.size) {
+                            val n = reader.read(chars, used, chars.size - used)
+                            if (n < 0) break
+                            used += n
+                        }
+                        if (used == chars.size) return Probe(status, failure = "Response too large")
+                        String(chars, 0, used)
+                    } ?: return Probe(status, failure = "Empty response")
+                Probe(status, JSONObject(body))
+            } finally {
+                connection.disconnect()
+            }
+        } catch (e: Exception) {
+            // Never log request headers, token, raw body or exception messages.
+            Probe(status, failure = e.javaClass.simpleName)
+        }
+    }
 
     internal fun receiverSignature(response: Pair<Int, JSONObject>?): Boolean =
         response?.let { (code, json) -> code == 401 &&
             json.optString("error") == "unauthorized" && json.opt("appliedToVehicle") == false } == true
 
-    internal fun verified(response: Pair<Int, JSONObject>?): Boolean =
+    internal fun verified(response: Pair<Int, JSONObject>?, apiPath: String = telemetryPath): Boolean =
         response?.let { (code, json) -> code == 200 &&
-            json.optString("schema") == "drivebuddy.vehicle_telemetry.v1" &&
+            json.optString("schema") == (when (apiPath) {
+                identityPath -> "drivebuddy.blindspot_status.v1"
+                telemetryPath -> "drivebuddy.vehicle_telemetry.v1"
+                else -> return false
+            }) &&
             json.optString("mode") == "shadow_only" &&
             json.opt("appliedToVehicle") == false && json.opt("available") is Boolean } == true
 
-    suspend fun find(context: Context, endpoint: String, token: String): Result = withContext(Dispatchers.IO) {
-        val saved = configuredHost(endpoint) ?: return@withContext Result(null, "Enter a local HTTP receiver URL on port 8765.")
-        if (token.length < 16) return@withContext Result(null, "Enter the receiver token.")
-        val scan = runCatching { hotspotPeers(context) }.getOrElse {
-            HotspotScan(emptyList(), "Interface enumeration failed: ${it.javaClass.simpleName}")
+    internal suspend fun discover(
+        saved: String, endpoint: String, token: String, peers: List<String>,
+        diagnostics: String, auto: Boolean,
+        probe: (String, String, String?, Int) -> Probe = ::request
+    ): Result {
+        val notes = mutableListOf<String>()
+        if (diagnostics.isNotBlank()) notes += diagnostics
+        fun result(url: String?, status: String) = Result(url, status, notes.joinToString("\n"))
+        // Identify a receiver without a token; try the newer telemetry path only
+        // when the stable identity endpoint is explicitly unsupported.
+        fun identify(ip: String, timeout: Int): Pair<String, Probe> {
+            val identity = probe(ip, identityPath, null, timeout)
+            return if (identity.code == 404) {
+                val telemetry = probe(ip, telemetryPath, null, timeout)
+                telemetryPath to telemetry.copy(failure = listOfNotNull("identity endpoint HTTP 404", telemetry.failure).joinToString("; "))
+            } else identityPath to identity
         }
-        val peers = scan.peers
-        if (peers.isEmpty()) return@withContext Result(null, "No supported hotspot interface detected. Copy discovery diagnostics or use the manual URL.", scan.diagnostics)
-        if (saved in peers && receiverSignature(request(saved, null, 1000))) {
-            if (verified(request(saved, token, 1500))) {
-                return@withContext Result(endpoint, "Connected: $saved (saved address)", scan.diagnostics)
+        fun authenticate(ip: String, apiPath: String): Boolean {
+            val auth = probe(ip, apiPath, token, 2000)
+            val valid = verified(auth.response, apiPath)
+            notes += "$ip $apiPath token verification: ${auth.detail}; shadow schema valid=$valid"
+            return valid
+        }
+        if (!auto || saved in peers) {
+            val (apiPath, response) = identify(saved, 2000)
+            notes += "Saved $saved $apiPath (no token): ${response.detail}; receiver signature=${receiverSignature(response.response)}"
+            if (receiverSignature(response.response)) {
+                if (authenticate(saved, apiPath)) {
+                    return result(endpoint, "Connected: $saved (${if (auto) "saved address" else "manual address"})")
+                }
+                // Do not silently retarget if a receiver rejects authentication.
+                return result(null, "Receiver at $saved; token or shadow schema verification failed.")
             }
-            // An identifiable receiver with failed authentication must not silently retarget.
-            return@withContext Result(null, "Receiver at $saved; token or schema verification failed.", scan.diagnostics)
+            if (!auto) return result(null, "Manual receiver $saved not verified: ${response.detail}. No scan performed.")
+        } else {
+            notes += "Saved address outside trusted hotspot range; not probed."
         }
-        // Probe without the token first; only authenticate a single matching candidate.
-        val matches = mutableListOf<String>()
-        for (batch in peers.chunked(24)) {
-            matches += coroutineScope {
-                batch.map { ip -> async {
-                    ip.takeIf { receiverSignature(request(it, null, 500)) }
-                } }.awaitAll().filterNotNull()
+        if (peers.isEmpty()) return result(null, "No supported hotspot interface detected. Copy discovery diagnostics or use the manual URL.")
+
+        // Probe only the bounded trusted-hotspot range, without a token.
+        val matches = mutableListOf<Pair<String, String>>()
+        val outcomes = mutableMapOf<String, Int>()
+        for (batch in peers.filter { it != saved }.chunked(24)) {
+            val results = coroutineScope {
+                batch.map { ip -> async { ip to identify(ip, 650) } }.awaitAll()
+            }
+            for ((ip, identified) in results) {
+                val (apiPath, response) = identified
+                outcomes[response.detail] = (outcomes[response.detail] ?: 0) + 1
+                if (receiverSignature(response.response)) matches += ip to apiPath
             }
             if (matches.size > 1) break
         }
-        if (matches.size != 1) return@withContext Result(null,
-            if (matches.isEmpty()) "Hotspot detected; waiting for Comma Wi-Fi or receiver startup. Retrying automatically."
-            else "Multiple possible receivers; use manual URL.", scan.diagnostics)
-        val found = matches.single()
-        if (!verified(request(found, token, 1200)))
-            return@withContext Result(null, "Possible receiver at $found; token or schema verification failed.", scan.diagnostics)
-        Result("http://$found:$port$path", "Connected: $found (auto-discovered)", scan.diagnostics)
+        notes += "Scan results (no token): " + outcomes.entries.sortedByDescending { it.value }
+            .joinToString { "${it.key}: ${it.value}" }.ifEmpty { "No other candidates" }
+        if (matches.size != 1) return result(null,
+            if (matches.isEmpty()) "No receiver signature on trusted hotspot; see saved-address and scan diagnostics."
+            else "Multiple possible receivers; use manual URL.")
+        val (found, apiPath) = matches.single()
+        if (!authenticate(found, apiPath))
+            return result(null, "Possible receiver at $found; token or shadow schema verification failed.")
+        return result("http://$found:$port$path", "Connected: $found (auto-discovered)")
+    }
+
+    suspend fun find(context: Context, endpoint: String, token: String, auto: Boolean = true): Result = withContext(Dispatchers.IO) {
+        val saved = configuredHost(endpoint) ?: return@withContext Result(null, "Enter a local HTTP receiver URL on port 8765.")
+        if (token.length < 16) return@withContext Result(null, "Enter the receiver token.")
+        if (!NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted(saved))
+            return@withContext Result(null, "Android network policy blocks HTTP for the saved receiver.")
+        // Manual mode uses only the explicitly entered address, without scanning
+        // or requiring hotspot interface enumeration.
+        val scan = if (!auto) HotspotScan(emptyList(), "Manual mode: no subnet scan.")
+        else runCatching { hotspotPeers(context) }.getOrElse {
+            HotspotScan(emptyList(), "Interface enumeration failed: ${it.javaClass.simpleName}")
+        }
+        discover(saved, endpoint, token, scan.peers, scan.diagnostics, auto)
     }
 }

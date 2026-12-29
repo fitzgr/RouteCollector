@@ -563,7 +563,11 @@ private fun RouteCollectorScreen() {
     // Restart discovery immediately when a drive starts (GPS/motion, Comma or manual).
     // Keep the trusted-hotspot opt-in; recording never depends on finding a receiver.
     LaunchedEffect(autoDiscover, shadowEndpoint, shadowToken, discoveryRevision, discoveryLifecycle, activeDriveId) {
-        if (!BuildConfig.DEBUG || !autoDiscover) return@LaunchedEffect
+        if (!BuildConfig.DEBUG) return@LaunchedEffect
+        if (!autoDiscover && com.grant.routecollector.integration.CommaDiscovery.configuredHost(shadowEndpoint.trim()) == null) {
+            commaDiscoveryVerified = false
+            return@LaunchedEffect
+        }
         discoveryLifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
             var failedAttempts = 0
             var previousResultStatus: String? = null
@@ -572,9 +576,9 @@ private fun RouteCollectorScreen() {
                     "  Drive active; checking Comma connection.")).takeLast(30)
             }
             while (true) {
-                if (!commaDiscoveryVerified) discoveryStatus = "Searching for Comma..."
+                if (!commaDiscoveryVerified) discoveryStatus = if (autoDiscover) "Searching for Comma..." else "Checking manual receiver..."
                 val result = com.grant.routecollector.integration.CommaDiscovery.find(
-                    context, shadowEndpoint.trim(), shadowToken
+                    context, shadowEndpoint.trim(), shadowToken, autoDiscover
                 )
                 if (result.status != previousResultStatus || discoveryLog.isEmpty()) {
                     discoveryLog = (discoveryLog + (DateFormat.getTimeInstance().format(Date()) +
@@ -584,7 +588,7 @@ private fun RouteCollectorScreen() {
                 discoveryStatus = result.status
                 discoveryDetails = result.diagnostics
                 commaDiscoveryVerified = result.endpoint != null
-                if (result.endpoint != null && result.endpoint != shadowEndpoint.trim()) {
+                if (autoDiscover && result.endpoint != null && result.endpoint != shadowEndpoint.trim()) {
                     // Never silently retarget outgoing advisory messages.
                     shadowEnabled = false
                     shadowEndpoint = result.endpoint

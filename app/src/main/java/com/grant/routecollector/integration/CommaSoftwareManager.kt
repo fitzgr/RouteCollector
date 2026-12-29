@@ -10,6 +10,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.URI
 import java.net.URL
+import java.net.URLEncoder
 import java.security.KeyStore
 import java.security.MessageDigest
 import javax.crypto.Cipher
@@ -19,7 +20,37 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.net.ssl.HttpsURLConnection
 
 internal object CommaUpdatePolicy {
-    const val branch = "feature/drivebuddy-live-vehicle-stream"
+    const val branch = "feature/drivebuddy-telemetry-db"
+    // Exactly one reviewed transition from Grant's installed db checkout.
+    // The package contains the read-only bridge, a separate venv launcher and CI.
+    // No other non-bridge paths are allowed, including the Comma home screen.
+    const val pairedBase = "9b214d7d76a6761c22ef731c0bf9aaa072cc1b07"
+    const val pairedTarget = "204d26a5a3b98d4b5823d5975a37c3c6da82c54b"
+    const val pairedLauncherBlob = "3cfd6a45cf0a457d08bd3a42b4d215580d2e3909"
+    const val pairedWorkflowBlob = "f7298804210eb2285f20ed8f83f35d663aa813ee"
+    fun isPairedTransition(installed: String, target: String): Boolean =
+        installed == pairedBase && target == pairedTarget
+
+    // Fail closed: a later candidate may change bridge files only. The one
+    // exceptional transition must match both pinned commits and both reviewed
+    // blob hashes, and must not touch any other path.
+    fun verifyUpdateScope(installed: String, target: String): String {
+        require(shaPattern.matches(installed) && shaPattern.matches(target))
+        val dollar = '$'
+        val review = if (isPairedTransition(installed, target)) """
+            test "$dollar(git rev-parse HEAD)" = "$pairedBase" &&
+            test "$target" = "$pairedTarget" &&
+            test "$dollar(git rev-parse "${target}:openpilot/system/manager/process_config.py")" = "$pairedLauncherBlob" &&
+            test "$dollar(git rev-parse "${target}:.github/workflows/drivebuddy-shadow-validation.yml")" = "$pairedWorkflowBlob" &&
+            git diff --quiet HEAD "$target" -- . ':!openpilot/drivebuddy_shadow/**' ':!openpilot/system/manager/process_config.py' ':!.github/workflows/drivebuddy-shadow-validation.yml'
+        """.trimIndent() else "false"
+        return """
+            if ! git diff --quiet HEAD "$target" -- . ':!openpilot/drivebuddy_shadow/**'; then
+                { $review
+                } || { echo "Update touches unapproved files outside the read-only bridge; manual review required"; exit 1; }
+            fi
+        """.trimIndent()
+    }
     const val repo = "https://github.com/fitzgr/openpilot.git"
     val shaPattern = Regex("[0-9a-f]{40}")
     val fingerprintPattern = Regex("SHA256:[A-Za-z0-9+/]{43}")
@@ -205,7 +236,7 @@ internal class CommaSoftwareManager(context: Context) {
         return Installed(lines[0], lines[1], lines.last() == "OFFROAD")
     }
     fun validatedCandidate(): String {
-        val connection = URL("https://api.github.com/repos/fitzgr/openpilot/actions/workflows/drivebuddy-shadow-validation.yml/runs?branch=feature%2Fdrivebuddy-live-vehicle-stream&event=push&per_page=1").openConnection() as HttpsURLConnection
+        val connection = URL("https://api.github.com/repos/fitzgr/openpilot/actions/workflows/drivebuddy-shadow-validation.yml/runs?branch=${URLEncoder.encode(CommaUpdatePolicy.branch, "UTF-8")}&event=push&per_page=1").openConnection() as HttpsURLConnection
         try {
             connection.connectTimeout = 10_000
             connection.readTimeout = 10_000
@@ -245,13 +276,7 @@ internal class CommaSoftwareManager(context: Context) {
             GIT_TERMINAL_PROMPT=0 git fetch --no-tags $repo refs/heads/$branch
             test "$dollar(git rev-parse FETCH_HEAD)" = "$target" || { echo "Branch changed; check again"; exit 1; }
             git merge-base --is-ancestor HEAD "$target" || { echo "Not a fast-forward"; exit 1; }
-            if ! git diff --quiet HEAD "$target" -- . ':!openpilot/drivebuddy_shadow/**'; then
-                # Permit only the reviewed CI test-list change, never arbitrary workflow edits.
-                { test "$target" = "f4ebeb20e1c5716bf69c122ca6fd5a8cc0f3d992" || test "$target" = "1d2cd214d9cfb1a960bccd9d5fd9cf0688b0b18d"; } &&
-                test "$dollar(git rev-parse "${target}:.github/workflows/drivebuddy-shadow-validation.yml")" = "f47ecc29b259f3a71cbae122d689c8580d91e643" &&
-                git diff --quiet HEAD "$target" -- . ':!openpilot/drivebuddy_shadow/**' ':!.github/workflows/drivebuddy-shadow-validation.yml' ||
-                    { echo "Update touches files outside the read-only bridge; manual review required"; exit 1; }
-            fi
+            ${CommaUpdatePolicy.verifyUpdateScope(expectedInstalled, target)}
             $offroad || { echo "Native offroad or stationary safety check failed"; exit 1; }
             test -z "$dollar(git status --porcelain)"
             git -c core.hooksPath=/dev/null merge --ff-only "$target"

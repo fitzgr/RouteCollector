@@ -93,13 +93,16 @@ internal fun CommaSoftwareManagerScreen(endpoint: String, onClose: () -> Unit, s
             Text("Installed: " + (installed?.sha?.take(7) ?: "Not checked"))
             Text("Branch: " + (installed?.branch ?: "Unknown"))
             Text("Validated update: " + (candidate?.take(7) ?: "Not checked"))
+            Text("Update channel: DB telemetry receiver", style = MaterialTheme.typography.bodySmall)
             Text("Vehicle status: " + if (installed?.offroad == true) "Offroad confirmed at last check" else "Not confirmed offroad")
             Button(enabled = canConnect, onClick = {
                 run("Checking Comma and GitHub validation") {
                     installed = null; candidate = null; confirmed = false
                     installed = withContext(Dispatchers.IO) { manager.inspect(requireNotNull(host), pin.trim()) }
                     candidate = withContext(Dispatchers.IO) { manager.validatedCandidate() }
-                    console = if (installed?.sha == candidate) "Already on validated version." else "Validated candidate found. Download separately; install only when stationary, disengaged and native offroad is confirmed."
+                    console = if (installed?.sha == candidate) "Already on validated version."
+                        else if (installed?.offroad != true) "Validated candidate found. Native offroad has not been confirmed; installation and restart are blocked. Download only, or check again while parked with ignition off and Comma powered."
+                        else "Validated candidate found. Download separately; install only when stationary, disengaged and native offroad is confirmed."
                 }
             }) { Text("Check for updates") }
             OutlinedButton(enabled = canConnect && candidate != null && installed != null && candidate != installed?.sha, onClick = {
@@ -135,7 +138,7 @@ internal fun CommaSoftwareManagerScreen(endpoint: String, onClose: () -> Unit, s
                     console = "Restart command returned. Check for updates again after Comma reconnects."
                 }
             }) { Text("Restart Comma 4") }
-            Text("Downloads do not activate code. Installation and restart require a fresh native safety check; ignition-on operation is permitted only if the Comma confirms it is safe. Only validated fast-forward changes within the read-only receiver and the explicitly reviewed CI test-list change are eligible. No forced updates, arbitrary commands or automatic restart.", style = MaterialTheme.typography.bodySmall)
+            Text("Downloads do not activate code. Installation and restart require a fresh native safety check; ignition-on operation is permitted only if the Comma confirms it is safe. Only validated fast-forward changes within the read-only receiver are eligible, plus the single pinned DB telemetry transition with its exact reviewed launcher and CI files. No forced updates, arbitrary commands or automatic restart.", style = MaterialTheme.typography.bodySmall)
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             Text("Installation console", style = MaterialTheme.typography.titleMedium)
             Text(console, style = MaterialTheme.typography.bodySmall)

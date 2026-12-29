@@ -55,4 +55,41 @@ class CommaUpdatePolicyTest {
             assertTrue(runCatching { CommaUpdatePolicy.candidate(body) }.isFailure)
         }
     }
+
+    @Test fun pairedLauncherExceptionRequiresExactlyReviewedInstalledAndTargetCommits() {
+        val base = CommaUpdatePolicy.pairedBase
+        val target = CommaUpdatePolicy.pairedTarget
+        val unrelated = "a".repeat(40)
+        assertTrue(CommaUpdatePolicy.isPairedTransition(base, target))
+        assertFalse(CommaUpdatePolicy.isPairedTransition(unrelated, target))
+        assertFalse(CommaUpdatePolicy.isPairedTransition(base, unrelated))
+        assertFalse(CommaUpdatePolicy.isPairedTransition(target, target))
+        val scope = CommaUpdatePolicy.verifyUpdateScope(base, target)
+        assertTrue(scope.contains(CommaUpdatePolicy.pairedLauncherBlob))
+        assertTrue(scope.contains(CommaUpdatePolicy.pairedWorkflowBlob))
+        assertTrue(scope.contains("':!openpilot/system/manager/process_config.py'"))
+        assertFalse(scope.contains("':!openpilot/selfdrive/"))
+        assertFalse(scope.contains("':!openpilot/selfdrive/ui/mici/layouts/home.py'"))
+        val otherScope = CommaUpdatePolicy.verifyUpdateScope(unrelated, target)
+        assertFalse(otherScope.contains(CommaUpdatePolicy.pairedLauncherBlob))
+        assertFalse(otherScope.contains("':!openpilot/system/manager/process_config.py'"))
+        assertTrue(otherScope.contains("{ false"))
+    }
+
+    @Test fun updateScopeRejectsNonShaArguments() {
+        assertTrue(runCatching { CommaUpdatePolicy.verifyUpdateScope("HEAD", CommaUpdatePolicy.pairedTarget) }.isFailure)
+        assertTrue(runCatching { CommaUpdatePolicy.verifyUpdateScope(CommaUpdatePolicy.pairedBase, "main") }.isFailure)
+    }
+
+    @Test fun candidateRejectsOtherBranchesEvenIfValidated() {
+        val run = JSONObject().put("head_branch", "feature/drivebuddy-live-vehicle-stream").put("event", "push")
+            .put("head_repository", JSONObject().put("full_name", "fitzgr/openpilot"))
+            .put("status", "completed").put("conclusion", "success").put("head_sha", CommaUpdatePolicy.pairedTarget)
+        val body = JSONObject().put("workflow_runs", org.json.JSONArray().put(run))
+        assertTrue(runCatching { CommaUpdatePolicy.candidate(body) }.isFailure)
+        run.put("head_branch", CommaUpdatePolicy.branch)
+        assertEquals(CommaUpdatePolicy.pairedTarget, CommaUpdatePolicy.candidate(body))
+        run.put("head_repository", JSONObject().put("full_name", "other/openpilot"))
+        assertTrue(runCatching { CommaUpdatePolicy.candidate(body) }.isFailure)
+    }
 }

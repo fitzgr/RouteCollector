@@ -568,6 +568,9 @@ private fun RouteCollectorScreen() {
     var markerSpeed by remember { mutableStateOf(60) }
     var pendingSpeedChosen by remember { mutableStateOf(false) }
     var markerType by remember { mutableStateOf("Zone begins") }
+    val passingPairKey = "active_pair_passing"
+    var manualPassingPair by remember { mutableStateOf(prefs.getString(passingPairKey, null)) }
+    var passingMarkerBusy by remember { mutableStateOf(false) }
     val activeZones by TrackingState.activeZoneKinds.collectAsStateWithLifecycle()
     val activeRoadAlerts by TrackingState.activeRoadAlerts.collectAsStateWithLifecycle()
     val overSpeedActive by TrackingState.overSpeedActive.collectAsStateWithLifecycle()
@@ -1392,6 +1395,10 @@ private fun RouteCollectorScreen() {
                                     val pairedKinds = setOf("community_safety_zone_start","community_safety_zone_end","senior_safety_zone_start","senior_safety_zone_end","passing_zone_start","passing_zone_end","deer_zone_enter")
                                     val targets = if (pair != null && latest.kind in pairedKinds) dao.markersWithPairToken(driveId, "pair=$pair") else listOf(latest)
                                     targets.forEach { dao.deleteMarker(it.id) }
+                                    if (pair != null && pair == manualPassingPair) {
+                                        prefs.edit().remove(passingPairKey).apply()
+                                        manualPassingPair = null
+                                    }
                                     pair?.let { p -> TrackingState.recentZones.value = TrackingState.recentZones.value.filterNot { it.pairId == p } }
                                     speakPrompt(if (targets.size > 1) "Last zone removed" else "Last marker removed")
                                 }
@@ -1549,18 +1556,23 @@ private fun RouteCollectorScreen() {
                         }
                         Button(onClick = {
                             val driveId = activeDriveId
-                            if (driveId != null) scope.launch {
+                            if (driveId != null && !passingMarkerBusy) {
+                                passingMarkerBusy = true
+                                scope.launch {
+                                    try {
                                 dao.latestPoint(driveId)?.let { point ->
-                                    val isActive = "passing" in activeZones
-                                    val pairKey = "active_pair_passing"
-                                    val pair = if (isActive) prefs.getString(pairKey, null) ?: UUID.randomUUID().toString() else UUID.randomUUID().toString()
+                                    val existingPair = prefs.getString(passingPairKey, null)
+                                    val isActive = existingPair != null
+                                    val pair = existingPair ?: UUID.randomUUID().toString()
                                     dao.insertMarker(MarkerEntity(driveId = driveId, timestamp = System.currentTimeMillis(), latitude = point.latitude, longitude = point.longitude, kind = if (isActive) "passing_zone_end" else "passing_zone_start", note = (if (isActive) "Passing zone end" else "Passing zone start") + "; pair=$pair; bearing=${travelBearing?.roundToInt() ?: -1}"))
-                                    if (isActive) prefs.edit().remove(pairKey).apply() else prefs.edit().putString(pairKey, pair).apply()
-                                    TrackingState.activeZoneKinds.value = if (isActive) TrackingState.activeZoneKinds.value - "passing" else TrackingState.activeZoneKinds.value + "passing"
+                                    if (isActive) prefs.edit().remove(passingPairKey).apply() else prefs.edit().putString(passingPairKey, pair).apply()
+                                    manualPassingPair = if (isActive) null else pair
                                     speakPrompt(if (isActive) "Passing zone end marked" else "Passing zone start marked")
+                                } ?: speakPrompt("GPS point unavailable")
+                                    } finally { passingMarkerBusy = false }
                                 }
                             }
-                        }, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp), colors = ButtonDefaults.buttonColors(containerColor = flashingButtonColor("passing" in activeRoadAlerts, Color(0xFFDDEEDD)), contentColor = Color(0xFF263238))) { Text("Passing", maxLines = 1) }
+                        }, enabled = activeDriveId != null && !passingMarkerBusy, modifier = Modifier.weight(1f).height(48.dp), contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp), colors = ButtonDefaults.buttonColors(containerColor = flashingButtonColor(manualPassingPair != null || "passing" in activeRoadAlerts, Color(0xFFDDEEDD)), contentColor = Color(0xFF263238))) { Text(if (manualPassingPair != null) "End passing" else "Passing", maxLines = 1) }
                         }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
